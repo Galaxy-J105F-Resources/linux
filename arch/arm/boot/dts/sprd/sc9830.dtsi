@@ -81,6 +81,23 @@
 			reg = <0x402e0000 0x10000>;
 		};
 
+		usb_phy: usb-phy {
+			compatible = "sprd,sc9830-usb-phy";
+			#phy-cells = <0>;
+			sprd,ap-ahb = <&ap_ahb>;
+			sprd,aon-apb = <&aon_apb>;
+			sprd,tune-value = <0x78e33>;
+		};
+
+		usb: usb@20200000 {
+			compatible = "snps,dwc2";
+			reg = <0x20200000 0x10000>;
+			interrupts = <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>;
+			dr_mode = "peripheral";
+			phys = <&usb_phy>;
+			phy-names = "usb2-phy";
+		};
+
 		timer_evt: timer@40050000 {
 			compatible = "sprd,scx35-timer-evt";
 			reg = <0x40050000 0x20>;
@@ -98,8 +115,8 @@
 			compatible = "sprd,sc9836-uart";
 			reg = <0x70100000 0x100>;
 			interrupts = <GIC_SPI 3 IRQ_TYPE_LEVEL_HIGH>;
-			clocks = <&ext_26m>;
-			clock-names = "uart";
+			clocks = <&ext_26m>, <&ext_26m>, <&ext_26m>;
+			clock-names = "uart", "source", "enable";
 			status = "disabled";
 		};
 	};

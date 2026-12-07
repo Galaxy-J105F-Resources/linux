@@ -80,6 +80,7 @@
 
 struct sdhci_sprd_host {
 	u32 version;
+	u16 transfer_mode;
 	struct clk *clk_sdio;
 	struct clk *clk_enable;
 	struct clk *clk_2x_enable;
@@ -147,10 +148,17 @@ static inline void sdhci_sprd_writel(struct sdhci_host *host, u32 val, int reg)
 
 static inline void sdhci_sprd_writew(struct sdhci_host *host, u16 val, int reg)
 {
-	/* SDHCI_BLOCK_COUNT is Read Only on Spreadtrum's platform */
-	if (unlikely(reg == SDHCI_BLOCK_COUNT))
-		return;
+	struct sdhci_sprd_host *sprd_host = TO_SPRD_HOST(host);
 
+	if (reg == SDHCI_TRANSFER_MODE) {
+		sprd_host->transfer_mode = val;
+		return;
+	}
+	if (reg == SDHCI_COMMAND) {
+		u32 mode = (val & SDHCI_CMD_DATA) ? sprd_host->transfer_mode : 0;
+		writel_relaxed(((u32)val << 16) | mode, host->ioaddr + SDHCI_TRANSFER_MODE);
+		return;
+	}
 	writew_relaxed(val, host->ioaddr + reg);
 }
 
@@ -439,12 +447,14 @@ static void sdhci_sprd_set_power(struct sdhci_host *host, unsigned char mode,
 	}
 }
 
+static void sdhci_sc9830_set_clock(struct sdhci_host *host, unsigned int clock);
+
 static const struct sdhci_ops sdhci_sprd_ops = {
 	.read_l = sdhci_sprd_readl,
 	.write_l = sdhci_sprd_writel,
 	.write_w = sdhci_sprd_writew,
 	.write_b = sdhci_sprd_writeb,
-	.set_clock = sdhci_sprd_set_clock,
+	.set_clock = sdhci_sc9830_set_clock,
 	.set_power = sdhci_sprd_set_power,
 	.get_max_clock = sdhci_sprd_get_max_clock,
 	.get_min_clock = sdhci_sprd_get_min_clock,
@@ -719,11 +729,73 @@ static void sdhci_sprd_phy_param_parse(struct sdhci_sprd_host *sprd_host,
 	}
 }
 
-static const struct sdhci_pltfm_data sdhci_sprd_pdata = {
+static int sc9830_dma_mode = 1; /* 0=PIO, 1=SDMA, 2=ADMA2 */
+module_param(sc9830_dma_mode, int, 0644);
+static int sc9830_max_clk = 12000000;
+module_param(sc9830_max_clk, int, 0644);
+
+static void sdhci_sc9830_set_clock(struct sdhci_host *host, unsigned int clock)
+{
+	struct sdhci_sprd_host *sprd_host = TO_SPRD_HOST(host);
+	u32 base = sprd_host->base_rate;
+	u32 div = 0;
+	u16 clk = 0;
+	int timeout = 1000;
+
+	host->mmc->actual_clock = 0;
+	sdhci_writew(host, 0, SDHCI_CLOCK_CONTROL);
+	if (clock == 0)
+		return;
+
+	if (base > clock) {
+		div = (base / clock) >> 1;
+		if (div)
+			div--;
+		if ((base / ((div + 1) << 1)) > clock)
+			div++;
+		if (div > 2046)
+			div = 2046;
+	}
+
+	clk = ((div & 0x300) >> 2) | ((div & 0xff) << 8) | SDHCI_CLOCK_INT_EN;
+	sdhci_writew(host, clk, SDHCI_CLOCK_CONTROL);
+
+	while (!(sdhci_readw(host, SDHCI_CLOCK_CONTROL) & SDHCI_CLOCK_INT_STABLE) &&
+	       --timeout)
+		udelay(10);
+
+	clk |= SDHCI_CLOCK_CARD_EN;
+	sdhci_writew(host, clk, SDHCI_CLOCK_CONTROL);
+	host->mmc->actual_clock = base / ((div + 1) << 1);
+}
+
+static const struct sdhci_ops sdhci_sc9830_ops = {
+	.read_l = sdhci_sprd_readl,
+	.write_b = sdhci_sprd_writeb,
+	.set_clock = sdhci_sprd_set_clock,
+	.set_power = sdhci_sprd_set_power,
+	.get_max_clock = sdhci_sprd_get_max_clock,
+	.get_min_clock = sdhci_sprd_get_min_clock,
+	.set_bus_width = sdhci_set_bus_width,
+	.reset = sdhci_reset,
+	.set_uhs_signaling = sdhci_sprd_set_uhs_signaling,
+	.hw_reset = sdhci_sprd_hw_reset,
+	.get_max_timeout_count = sdhci_sprd_get_max_timeout_count,
+};
+
+static const struct sdhci_pltfm_data sdhci_sc9830_pdata = {
 	.quirks = SDHCI_QUIRK_BROKEN_CARD_DETECTION |
 		  SDHCI_QUIRK_DATA_TIMEOUT_USES_SDCLK,
 	.quirks2 = SDHCI_QUIRK2_BROKEN_HS200 |
-		   SDHCI_QUIRK2_USE_32BIT_BLK_CNT |
+		   SDHCI_QUIRK2_PRESET_VALUE_BROKEN,
+	.ops = &sdhci_sc9830_ops,
+};
+
+static const struct sdhci_pltfm_data sdhci_sprd_pdata = {
+	.quirks = SDHCI_QUIRK_BROKEN_CARD_DETECTION |
+		  SDHCI_QUIRK_DATA_TIMEOUT_USES_SDCLK |
+		  SDHCI_QUIRK_NO_HISPD_BIT,
+	.quirks2 = SDHCI_QUIRK2_BROKEN_HS200 |
 		   SDHCI_QUIRK2_PRESET_VALUE_BROKEN,
 	.ops = &sdhci_sprd_ops,
 };
@@ -734,11 +806,56 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 	struct sdhci_sprd_host *sprd_host;
 	struct mmc_hsq *hsq;
 	struct clk *clk;
+	bool is_sc9830 = false;
 	int ret = 0;
 
-	host = sdhci_pltfm_init(pdev, &sdhci_sprd_pdata, sizeof(*sprd_host));
+	host = sdhci_pltfm_init(pdev, is_sc9830 ? &sdhci_sc9830_pdata : &sdhci_sprd_pdata,
+				sizeof(*sprd_host));
 	if (IS_ERR(host))
 		return PTR_ERR(host);
+
+	if (is_sc9830) {
+		struct sdhci_pltfm_host *pltfm_host = sdhci_priv(host);
+
+		host->dma_mask = DMA_BIT_MASK(32);
+		pdev->dev.dma_mask = &host->dma_mask;
+		sprd_host = TO_SPRD_HOST(host);
+		sprd_host->clk_sdio = devm_clk_get(&pdev->dev, "sdio");
+		if (IS_ERR(sprd_host->clk_sdio)) {
+			ret = PTR_ERR(sprd_host->clk_sdio);
+			goto pltfm_free;
+		}
+		pltfm_host->clk = sprd_host->clk_sdio;
+		sprd_host->base_rate = clk_get_rate(sprd_host->clk_sdio);
+		clk_prepare_enable(sprd_host->clk_sdio);
+		ret = mmc_of_parse(host->mmc);
+		if (ret)
+			goto clk_disable;
+		if (sc9830_dma_mode == 0)
+			host->quirks |= SDHCI_QUIRK_BROKEN_DMA | SDHCI_QUIRK_BROKEN_ADMA;
+		else if (sc9830_dma_mode == 1)
+			host->quirks |= SDHCI_QUIRK_BROKEN_ADMA;
+		else if (sc9830_dma_mode == 2)
+			host->quirks |= SDHCI_QUIRK_BROKEN_DMA;
+
+		host->mmc_host_ops.start_signal_voltage_switch = sdhci_sprd_voltage_switch;
+
+		sdhci_read_caps(host);
+		host->caps1 &= ~(SDHCI_SUPPORT_SDR50 | SDHCI_SUPPORT_SDR104 |
+				 SDHCI_SUPPORT_DDR50);
+		ret = sdhci_setup_host(host);
+		if (ret)
+			goto clk_disable;
+		if (sc9830_max_clk > 0 && host->mmc->f_max > sc9830_max_clk)
+		host->mmc->f_max = sc9830_max_clk;
+
+	ret = __sdhci_add_host(host);
+		if (ret) {
+			sdhci_cleanup_host(host);
+			goto clk_disable;
+		}
+		return 0;
+	}
 
 	host->dma_mask = DMA_BIT_MASK(64);
 	pdev->dev.dma_mask = &host->dma_mask;
@@ -836,16 +953,12 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 	pm_runtime_use_autosuspend(&pdev->dev);
 	pm_suspend_ignore_children(&pdev->dev, 1);
 
-	sdhci_enable_v4_mode(host);
-
-	/*
-	 * Supply the existing CAPS, but clear the UHS-I modes. This
-	 * will allow these modes to be specified only by device
-	 * tree properties through mmc_of_parse().
-	 */
 	sdhci_read_caps(host);
 	host->caps1 &= ~(SDHCI_SUPPORT_SDR50 | SDHCI_SUPPORT_SDR104 |
 			 SDHCI_SUPPORT_DDR50);
+	writel_relaxed(0x03, host->ioaddr + 0x80);
+	writel_relaxed(0x05, host->ioaddr + 0x84);
+	writel_relaxed(0x05, host->ioaddr + 0x88);
 
 	ret = mmc_regulator_get_supply(host->mmc);
 	if (ret)
@@ -866,6 +979,9 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 	ret = mmc_hsq_init(hsq, host->mmc);
 	if (ret)
 		goto err_cleanup_host;
+
+	if (sc9830_max_clk > 0 && host->mmc->f_max > sc9830_max_clk)
+		host->mmc->f_max = sc9830_max_clk;
 
 	ret = __sdhci_add_host(host);
 	if (ret)
@@ -913,6 +1029,7 @@ static void sdhci_sprd_remove(struct platform_device *pdev)
 
 static const struct of_device_id sdhci_sprd_of_match[] = {
 	{ .compatible = "sprd,sdhci-r11", },
+	{ .compatible = "sprd,sc9830-sdhci", },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, sdhci_sprd_of_match);

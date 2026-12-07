@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/memreserve/ 0x87800000 0x00500000;
+/memreserve/ 0x89600000 0x04280000;
+
+#include "sc9830.dtsi"
+
+/ {
+	model = "Samsung Galaxy J1 Mini LTE (SM-J105F)";
+	compatible = "samsung,j1minilte", "sprd,sc9830", "sprd,sp8835eb";
+	sprd,sc-id = <0x2666 0x03 0x20000>;
+
+	aliases {
+		serial1 = &uart1;
+	};
+
+	chosen {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		bootargs = "console=tty0 ignore_loglevel clk_ignore_unused pd_ignore_unused";
+
+		framebuffer0: framebuffer@9effc000 {
+			compatible = "simple-framebuffer";
+			reg = <0x9effc000 0x00177000>;
+			width = <480>;
+			height = <800>;
+			stride = <1920>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x40000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		ramoops@86b00000 {
+			compatible = "ramoops";
+			reg = <0x86b00000 0x00100000>;
+			record-size = <0x00040000>;
+			console-size = <0x00080000>;
+			ftrace-size = <0x0>;
+			pmsg-size = <0x00020000>;
+		};
+
+		fb_reserved: framebuffer@9effc000 {
+			reg = <0x9effc000 0x00600000>;
+			no-map;
+		};
+	};
+};
+
+&uart1 {
+	status = "okay";
+};

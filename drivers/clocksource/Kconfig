@@ -500,6 +500,13 @@ config SPRD_TIMER
 	help
 	  Enables support for the Spreadtrum timer driver.
 
+config SPRD_SCX35_TIMER
+	bool "Spreadtrum SCX35/SC8830/SC9830 32-bit timer driver" if EXPERT
+	depends on HAS_IOMEM
+	select TIMER_OF
+	help
+	  Enables support for the 32-bit Spreadtrum SCX35/SC9830 timer driver.
+
 config SYS_SUPPORTS_SH_MTU2
 	bool
 

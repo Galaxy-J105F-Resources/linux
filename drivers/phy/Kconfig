@@ -109,6 +109,14 @@ source "drivers/phy/sunplus/Kconfig"
 source "drivers/phy/tegra/Kconfig"
 source "drivers/phy/ti/Kconfig"
 source "drivers/phy/intel/Kconfig"
+config PHY_SPRD_SC9830_USB
+	tristate "Spreadtrum SC9830 USB2 PHY driver"
+	depends on ARCH_SPRD || COMPILE_TEST
+	select GENERIC_PHY
+	select MFD_SYSCON
+	help
+	  Enable this to support the USB2 OTG PHY on Spreadtrum SC9830/SCX35L SoCs.
+
 source "drivers/phy/xilinx/Kconfig"
 
 endmenu

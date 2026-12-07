@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config ARCH_SPRD
+	bool "Spreadtrum / Unisoc 32-bit SoCs (SC8830 / SC9830)"
+	depends on ARCH_MULTI_V7
+	select ARM_GIC
+	select HAVE_ARM_ARCH_TIMER
+	select SPRD_SCX35_TIMER
+	help
+	  Support for Spreadtrum (Unisoc) 32-bit ARMv7 SoCs such as
+	  SC8830 and SC9830 (Shark / SharkLS).

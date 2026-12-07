@@ -1116,6 +1116,12 @@ config I2C_SPRD
 	  If you say yes to this option, support will be included for the
 	  Spreadtrum I2C interface.
 
+config I2C_SPRD_SCX35
+	tristate "Spreadtrum SCX35/SC9830 I2C interface (r6p0)"
+	depends on ARCH_SPRD || COMPILE_TEST
+	help
+	  Support for the Spreadtrum SCX35/SC9830 I2C r6p0 controller.
+
 config I2C_ST
 	tristate "STMicroelectronics SSC I2C support"
 	depends on ARCH_STI || COMPILE_TEST

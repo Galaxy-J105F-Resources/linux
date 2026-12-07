@@ -499,4 +499,12 @@ config LOONGSON2_THERMAL
 	  is higher than the high temperature threshold or lower than the low
 	  temperature threshold, the interrupt will occur.
 
+config SPRD_SC9830_THERMAL
+	tristate "Spreadtrum SC9830 SoC thermal sensor driver"
+	depends on ARCH_SPRD || COMPILE_TEST
+	depends on OF
+	select MFD_SYSCON
+	help
+	  Support for the Spreadtrum SC9830/SCX35L SoC thermal sensor.
+
 endif

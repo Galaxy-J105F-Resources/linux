@@ -1202,4 +1202,10 @@ config MACSMC_POWER
 
 	  Say Y or M here if you have an Apple Silicon based Mac.
 
+config CHARGER_SM5701
+	tristate "Silicon Mitus SM5701 I2C charger driver"
+	depends on I2C
+	help
+	  Say Y here to enable the SM5701 I2C battery charger driver.
+
 endif # POWER_SUPPLY

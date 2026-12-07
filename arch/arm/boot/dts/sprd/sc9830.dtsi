@@ -10,11 +10,30 @@
 	cpus {
 		#address-cells = <1>;
 		#size-cells = <0>;
+		enable-method = "sprd,sc9830-smp";
 
 		cpu0: cpu@f00 {
 			device_type = "cpu";
 			compatible = "arm,cortex-a7";
 			reg = <0xf00>;
+		};
+
+		cpu1: cpu@f01 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0xf01>;
+		};
+
+		cpu2: cpu@f02 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0xf02>;
+		};
+
+		cpu3: cpu@f03 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0xf03>;
 		};
 	};
 
@@ -45,6 +64,21 @@
 			interrupt-controller;
 			reg = <0x12001000 0x1000>,
 			      <0x12002000 0x2000>;
+		};
+
+		ap_ahb: syscon@20e00000 {
+			compatible = "sprd,sc9830-ap-ahb", "syscon";
+			reg = <0x20e00000 0x10000>;
+		};
+
+		pmu_apb: syscon@402b0000 {
+			compatible = "sprd,sc9830-pmu-apb", "syscon";
+			reg = <0x402b0000 0x10000>;
+		};
+
+		aon_apb: syscon@402e0000 {
+			compatible = "sprd,sc9830-aon-apb", "syscon";
+			reg = <0x402e0000 0x10000>;
 		};
 
 		timer_evt: timer@40050000 {

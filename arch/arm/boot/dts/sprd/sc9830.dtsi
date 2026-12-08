@@ -258,6 +258,16 @@
 			status = "disabled";
 		};
 
+		i2c1: i2c@70600000 {
+			compatible = "sprd,sc9830-i2c";
+			reg = <0x70600000 0x1000>;
+			interrupts = <GIC_SPI 12 IRQ_TYPE_LEVEL_HIGH>;
+			clock-frequency = <100000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		i2c2: i2c@70700000 {
 			compatible = "sprd,sc9830-i2c";
 			reg = <0x70700000 0x1000>;

@@ -38,10 +38,13 @@
 #define BIT_ADI_FIFO_EMPTY	BIT(10)
 #define BIT_ADI_FIFO_FULL	BIT(11)
 
+#define ANA_REG_GLB_PWR_SEL	0x400388c0
+#define BIT_PWR_SEL_DCDC_ARM	BIT(2)
 #define ANA_REG_GLB_DCDC_ARM	0x40038a04
 #define DCDC_ARM_MASK		0x3ff
 #define DCDC_ARM_MIN_UV		600000
 #define DCDC_ARM_STEP_UV	3125
+#define DCDC_ARM_SAFE_MAX_UV	1250000
 
 #define SEL_512M		1
 #define SEL_768M		2
@@ -66,6 +69,8 @@ struct sc9830_cpufreq {
 };
 
 static struct sc9830_cpufreq *g_cf;
+static unsigned int cur_vddarm_uv;
+module_param(cur_vddarm_uv, uint, 0444);
 
 static int sc9830_adi_read(struct sc9830_cpufreq *cf, u32 paddr, u16 *val)
 {
@@ -132,7 +137,8 @@ static void sc9830_set_vddarm_uv(struct sc9830_cpufreq *cf, u32 target_uv)
 			u32 dly = ((target_uv - cf->cur_uv) / 50000 + 1) * 15;
 			udelay(dly);
 		}
-		cf->cur_uv = target_uv;
+		cf->cur_uv = sc9830_get_vddarm_uv(cf);
+		cur_vddarm_uv = cf->cur_uv;
 	}
 }
 
@@ -266,14 +272,38 @@ static int __init sc9830_cpufreq_driver_init(void)
 	}
 
 	cf->mpll_khz = sc9830_read_mpll_khz(cf);
-	boot_uv = sc9830_get_vddarm_uv(cf);
-	cf->cur_uv = boot_uv;
 
-	cf->opps[0] = (struct sc9830_opp){ 384000,           min(boot_uv, 950000U),  SEL_768M, 1 };
-	cf->opps[1] = (struct sc9830_opp){ 512000,           min(boot_uv, 950000U),  SEL_512M, 0 };
-	cf->opps[2] = (struct sc9830_opp){ cf->mpll_khz / 2, min(boot_uv, 1000000U), SEL_MPLL, 1 };
-	cf->opps[3] = (struct sc9830_opp){ 768000,           min(boot_uv, 1000000U), SEL_768M, 0 };
-	cf->opps[4] = (struct sc9830_opp){ cf->mpll_khz,     boot_uv,                SEL_MPLL, 0 };
+	/* Switch SC2723 DCDC_ARM from OTP to SW register control safely */
+	{
+		u16 pwr_sel = 0;
+
+		if (!sc9830_adi_read(cf, ANA_REG_GLB_PWR_SEL, &pwr_sel) &&
+		    !(pwr_sel & BIT_PWR_SEL_DCDC_ARM)) {
+			u32 steps = DIV_ROUND_UP(DCDC_ARM_SAFE_MAX_UV - DCDC_ARM_MIN_UV,
+						 DCDC_ARM_STEP_UV);
+			u16 arm_reg = 0;
+
+			sc9830_adi_read(cf, ANA_REG_GLB_DCDC_ARM, &arm_reg);
+			sc9830_adi_write(cf, ANA_REG_GLB_DCDC_ARM,
+					 (arm_reg & ~DCDC_ARM_MASK) | (steps & DCDC_ARM_MASK));
+			udelay(20);
+			sc9830_adi_write(cf, ANA_REG_GLB_PWR_SEL,
+					 pwr_sel | BIT_PWR_SEL_DCDC_ARM);
+			udelay(50);
+		}
+	}
+
+	boot_uv = sc9830_get_vddarm_uv(cf);
+	if (boot_uv < 1100000)
+		boot_uv = DCDC_ARM_SAFE_MAX_UV;
+	cf->cur_uv = boot_uv;
+	cur_vddarm_uv = boot_uv;
+
+	cf->opps[0] = (struct sc9830_opp){ 384000,           950000,  SEL_768M, 1 };
+	cf->opps[1] = (struct sc9830_opp){ 512000,           950000,  SEL_512M, 0 };
+	cf->opps[2] = (struct sc9830_opp){ cf->mpll_khz / 2, 1050000, SEL_MPLL, 1 };
+	cf->opps[3] = (struct sc9830_opp){ 768000,           1050000, SEL_768M, 0 };
+	cf->opps[4] = (struct sc9830_opp){ cf->mpll_khz,     boot_uv, SEL_MPLL, 0 };
 
 	for (i = 0; i < 5; i++) {
 		cf->freq_table[i].driver_data = i;

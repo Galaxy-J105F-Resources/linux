@@ -658,6 +658,7 @@ static int wlan_open(struct net_device *dev)
 			vif->mode = ITM_NONE_MODE;
 			return -EIO;
 		}
+		wlan_cmd_apply_powersave();
 		printke("%s MAC opened in STA mode!\n", dev->name);
 	}
 	netif_start_queue(dev);

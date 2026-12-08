@@ -139,8 +139,9 @@ static void sc9830_dispc_flip(struct sc9830_dispc *dispc,
 	spin_lock_irq(&dispc->drm.event_lock);
 	if (drm_crtc_vblank_get(crtc) == 0) {
 		drm_crtc_arm_vblank_event(crtc, event);
+		/* before the DRM helpers give up waiting, at 100 ms */
 		mod_delayed_work(system_wq, &dispc->vsync_lost,
-				 msecs_to_jiffies(100));
+				 msecs_to_jiffies(50));
 	} else {
 		drm_crtc_send_vblank_event(crtc, event);
 	}
@@ -187,8 +188,13 @@ static const struct drm_simple_display_pipe_funcs sc9830_dispc_pipe_funcs = {
 	.disable_vblank = sc9830_dispc_disable_vblank,
 };
 
+/* The boot loader's timings are not read back: no blanking, measured 58 Hz. */
 static const struct drm_display_mode sc9830_dispc_mode = {
-	DRM_SIMPLE_MODE(WIDTH, HEIGHT, 56, 93),		/* panel size in mm */
+	DRM_MODE("480x800", DRM_MODE_TYPE_DRIVER, WIDTH * HEIGHT * 58 / 1000,
+		 WIDTH, WIDTH, WIDTH, WIDTH, 0,
+		 HEIGHT, HEIGHT, HEIGHT, HEIGHT, 0, 0),
+	.width_mm = 56,
+	.height_mm = 93,
 };
 
 static int sc9830_dispc_get_modes(struct drm_connector *connector)
@@ -238,7 +244,8 @@ static void sc9830_dispc_restore(void *data)
 
 static int sc9830_dispc_probe(struct platform_device *pdev)
 {
-	static const u32 formats[] = { DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB8888 };
+	/* The layer uses one alpha for the whole plane, not the pixels'. */
+	static const u32 formats[] = { DRM_FORMAT_XRGB8888 };
 	struct device *dev = &pdev->dev;
 	struct sc9830_dispc *dispc;
 	struct drm_device *drm;

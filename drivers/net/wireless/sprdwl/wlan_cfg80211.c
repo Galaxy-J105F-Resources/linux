@@ -1327,6 +1327,11 @@ static int wlan_cfg80211_disconnect(struct wiphy *wiphy,
 		printkd("swifi_disconnect_cmd failed with ret %d\n", ret);
 	}
 	memset(vif->cfg80211.ssid, 0, sizeof(vif->cfg80211.ssid));
+	if (netif_carrier_ok(ndev)) {
+		netif_carrier_off(ndev);
+		netif_stop_queue(ndev);
+	}
+	cfg80211_disconnected(ndev, reason_code, NULL, 0, true, GFP_KERNEL);
 	return ret;
 }
 

@@ -19,6 +19,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
 #include <media/videobuf2-dma-contig.h>
@@ -160,6 +161,7 @@ struct sc9830_cam_dev {
 
 	struct video_device vdev;
 	struct vb2_queue queue;
+	struct v4l2_ctrl_handler ctrl_handler;
 	struct mutex lock;
 
 	struct list_head buf_list;
@@ -777,8 +779,11 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 
 	if (cam->id == SENSOR_FRONT_SR030)
 		ret = sc9830_sr030_init_regs(hw);
-	else
+	else {
 		ret = sc9830_hi544_init_regs(hw);
+		if (!ret)
+			v4l2_ctrl_handler_setup(&cam->ctrl_handler);
+	}
 
 	if (ret) {
 		sc9830_dcam_stop(hw);
@@ -842,6 +847,43 @@ static const struct vb2_ops sc9830_vb2_ops = {
 	.buf_queue       = sc9830_buf_queue,
 	.start_streaming = sc9830_start_streaming,
 	.stop_streaming  = sc9830_stop_streaming,
+};
+
+/* ---- V4L2 controls (HI544 exposure & analog gain) ---- */
+
+static int sc9830_hi544_s_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct sc9830_cam_dev *cam = container_of(ctrl->handler, struct sc9830_cam_dev, ctrl_handler);
+	struct sc9830_cam_hw *hw = cam->hw;
+	u16 vts, reg_gain;
+	int ret = 0;
+
+	/* Only write to sensor over I2C when rear camera is powered & active */
+	if (hw->active != cam)
+		return 0;
+
+	switch (ctrl->id) {
+	case V4L2_CID_EXPOSURE:
+		vts = max_t(u16, 1984, (ctrl->val + 4) & ~1);
+		hi544_write16(hw, 0x0046, 0x0100);
+		ret = hi544_write16(hw, 0x0006, vts);
+		if (!ret)
+			ret = hi544_write16(hw, 0x0004, (u16)ctrl->val);
+		hi544_write16(hw, 0x0046, 0x0000);
+		return ret;
+	case V4L2_CID_GAIN:
+		reg_gain = ((u16)(ctrl->val - 16) << 8) & 0xff00;
+		hi544_write16(hw, 0x0046, 0x0100);
+		ret = hi544_write16(hw, 0x003a, reg_gain);
+		hi544_write16(hw, 0x0046, 0x0000);
+		return ret;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const struct v4l2_ctrl_ops sc9830_hi544_ctrl_ops = {
+	.s_ctrl = sc9830_hi544_s_ctrl,
 };
 
 /* ---- V4L2 ioctls ---- */
@@ -973,6 +1015,19 @@ static int sc9830_register_cam_dev(struct sc9830_cam_hw *hw, struct sc9830_cam_d
 	cam->vdev.release = video_device_release_empty;
 	cam->vdev.lock = &cam->lock;
 	cam->vdev.device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING | V4L2_CAP_READWRITE;
+	if (cam->id == SENSOR_REAR_HI544) {
+		v4l2_ctrl_handler_init(&cam->ctrl_handler, 2);
+		v4l2_ctrl_new_std(&cam->ctrl_handler, &sc9830_hi544_ctrl_ops,
+				  V4L2_CID_EXPOSURE, 4, 4000, 1, 1833);
+		v4l2_ctrl_new_std(&cam->ctrl_handler, &sc9830_hi544_ctrl_ops,
+				  V4L2_CID_GAIN, 16, 256, 1, 16);
+		if (cam->ctrl_handler.error) {
+			ret = cam->ctrl_handler.error;
+			v4l2_ctrl_handler_free(&cam->ctrl_handler);
+			return ret;
+		}
+		cam->vdev.ctrl_handler = &cam->ctrl_handler;
+	}
 	video_set_drvdata(&cam->vdev, cam);
 
 	ret = video_register_device(&cam->vdev, VFL_TYPE_VIDEO, -1);
@@ -1114,8 +1169,10 @@ static void sc9830_cam_remove(struct platform_device *pdev)
 {
 	struct sc9830_cam_hw *hw = platform_get_drvdata(pdev);
 
-	if (hw->rear.present)
+	if (hw->rear.present) {
 		video_unregister_device(&hw->rear.vdev);
+		v4l2_ctrl_handler_free(&hw->rear.ctrl_handler);
+	}
 	if (hw->front.present)
 		video_unregister_device(&hw->front.vdev);
 	v4l2_device_unregister(&hw->v4l2_dev);

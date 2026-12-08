@@ -67,6 +67,10 @@
 		default-brightness = <100>;
 	};
 
+	battery-fgu {
+		compatible = "sprd,sc2723-fgu-sc9830";
+	};
+
 	sprd-marlin {
 		compatible = "sprd,marlin";
 		wake-ack-gpios = <&ap_gpio 97 GPIO_ACTIVE_HIGH>;

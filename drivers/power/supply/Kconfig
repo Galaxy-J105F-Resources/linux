@@ -1208,4 +1208,11 @@ config CHARGER_SM5701
 	help
 	  Say Y here to enable the SM5701 I2C battery charger driver.
 
+config BATTERY_SC2723_SC9830
+	tristate "Spreadtrum SC2723 Fuel Gauge Unit driver for SC9830"
+	depends on ARCH_SPRD || COMPILE_TEST
+	help
+	  Say Y here to expose battery percentage, voltage, current, and
+	  charging status from the SC2723 PMIC FGU on SC9830/SCX35L SoCs.
+
 endif # POWER_SUPPLY

@@ -120,6 +120,7 @@
 
 &i2c1 {
 	status = "okay";
+	sprd,pull-up-mode;
 
 	touchscreen@48 {
 		compatible = "melfas,mip4_ts";

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Spreadtrum SC9830 / SCX35L Cortex-A7 CPUFreq driver
- * Uses the hardware CA7 clock mux (0x20e00054) and divider (0x20e00038)
- * with U-Boot's configured MPLL (0x402e0044/0x402e0048) and fixed PLLs.
+ * Spreadtrum SC9830 / SCX35L Cortex-A7 CPUFreq + DCDC_ARM DVFS driver
+ * Uses the hardware CA7 clock mux (0x20e00054), divider (0x20e00038),
+ * MPLL (0x402e0044/0x402e0048), and SC2723 PMIC DCDC_ARM (0x40038a04 via ADI).
  */
 
 #include <linux/cpufreq.h>
@@ -29,12 +29,27 @@
 #define REG_AON_MPLL_CFG2	0x48
 #define BIT_PLL_SDM_EN		BIT(24)
 
+#define SC9830_ADI_PHYS		0x40030000
+#define SC9830_ADI_SIZE		0x10000
+#define REG_ADI_RD_CMD		0x24
+#define REG_ADI_RD_DATA		0x28
+#define REG_ADI_FIFO_STS	0x2c
+#define BIT_ADI_RD_BUSY		BIT(31)
+#define BIT_ADI_FIFO_EMPTY	BIT(10)
+#define BIT_ADI_FIFO_FULL	BIT(11)
+
+#define ANA_REG_GLB_DCDC_ARM	0x40038a04
+#define DCDC_ARM_MASK		0x3ff
+#define DCDC_ARM_MIN_UV		600000
+#define DCDC_ARM_STEP_UV	3125
+
 #define SEL_512M		1
 #define SEL_768M		2
 #define SEL_MPLL		6
 
 struct sc9830_opp {
 	u32 freq_khz;
+	u32 volt_uv;
 	u8 sel;
 	u8 div;
 };
@@ -42,13 +57,84 @@ struct sc9830_opp {
 struct sc9830_cpufreq {
 	void __iomem *ckg_base;
 	void __iomem *aon_base;
+	void __iomem *adi_base;
 	struct mutex lock;
 	u32 mpll_khz;
+	u32 cur_uv;
 	struct sc9830_opp opps[5];
 	struct cpufreq_frequency_table freq_table[6];
 };
 
 static struct sc9830_cpufreq *g_cf;
+
+static int sc9830_adi_read(struct sc9830_cpufreq *cf, u32 paddr, u16 *val)
+{
+	int timeout = 2000;
+	u32 rd;
+
+	writel_relaxed(paddr & 0xffff, cf->adi_base + REG_ADI_RD_CMD);
+	do {
+		rd = readl_relaxed(cf->adi_base + REG_ADI_RD_DATA);
+		if (!(rd & BIT_ADI_RD_BUSY)) {
+			*val = rd & 0xffff;
+			return 0;
+		}
+		udelay(1);
+	} while (--timeout > 0);
+	return -ETIMEDOUT;
+}
+
+static int sc9830_adi_write(struct sc9830_cpufreq *cf, u32 paddr, u16 val)
+{
+	int timeout = 2000;
+
+	while (readl_relaxed(cf->adi_base + REG_ADI_FIFO_STS) & BIT_ADI_FIFO_FULL) {
+		if (--timeout <= 0)
+			return -ETIMEDOUT;
+		udelay(1);
+	}
+	writel_relaxed(val, cf->adi_base + (paddr - SC9830_ADI_PHYS));
+	timeout = 2000;
+	while (!(readl_relaxed(cf->adi_base + REG_ADI_FIFO_STS) & BIT_ADI_FIFO_EMPTY)) {
+		if (--timeout <= 0)
+			break;
+		udelay(1);
+	}
+	return 0;
+}
+
+static u32 sc9830_get_vddarm_uv(struct sc9830_cpufreq *cf)
+{
+	u16 reg = 0;
+
+	if (sc9830_adi_read(cf, ANA_REG_GLB_DCDC_ARM, &reg))
+		return 1200000;
+	return DCDC_ARM_MIN_UV + (u32)(reg & DCDC_ARM_MASK) * DCDC_ARM_STEP_UV;
+}
+
+static void sc9830_set_vddarm_uv(struct sc9830_cpufreq *cf, u32 target_uv)
+{
+	u16 reg = 0;
+	u32 steps, new_reg;
+
+	if (target_uv == cf->cur_uv || target_uv < 900000 || target_uv > 1350000)
+		return;
+	if (sc9830_adi_read(cf, ANA_REG_GLB_DCDC_ARM, &reg))
+		return;
+
+	steps = DIV_ROUND_UP(target_uv - DCDC_ARM_MIN_UV, DCDC_ARM_STEP_UV);
+	if (steps > DCDC_ARM_MASK)
+		steps = DCDC_ARM_MASK;
+	new_reg = (reg & ~DCDC_ARM_MASK) | steps;
+
+	if (!sc9830_adi_write(cf, ANA_REG_GLB_DCDC_ARM, (u16)new_reg)) {
+		if (target_uv > cf->cur_uv) {
+			u32 dly = ((target_uv - cf->cur_uv) / 50000 + 1) * 15;
+			udelay(dly);
+		}
+		cf->cur_uv = target_uv;
+	}
+}
 
 static u32 sc9830_read_mpll_khz(struct sc9830_cpufreq *cf)
 {
@@ -104,11 +190,14 @@ static int sc9830_cpufreq_target_index(struct cpufreq_policy *policy, unsigned i
 
 	mutex_lock(&cf->lock);
 
+	/* Raise voltage BEFORE increasing frequency */
+	if (opp->volt_uv > cf->cur_uv)
+		sc9830_set_vddarm_uv(cf, opp->volt_uv);
+
 	cur_sel = readl_relaxed(cf->ckg_base + REG_CA7_CLK_SEL) & MASK_MCU_SEL;
 	cur_div = (readl_relaxed(cf->ckg_base + REG_CA7_CLK_DIV) & MASK_MCU_DIV) >> SHIFT_MCU_DIV;
 
 	if (opp->div > cur_div) {
-		/* Increase divider first so transient clock never exceeds target */
 		reg = readl_relaxed(cf->ckg_base + REG_CA7_CLK_DIV);
 		reg = (reg & ~MASK_MCU_DIV) | ((u32)opp->div << SHIFT_MCU_DIV);
 		writel_relaxed(reg, cf->ckg_base + REG_CA7_CLK_DIV);
@@ -129,6 +218,10 @@ static int sc9830_cpufreq_target_index(struct cpufreq_policy *policy, unsigned i
 		udelay(2);
 	}
 
+	/* Lower voltage AFTER decreasing frequency */
+	if (opp->volt_uv < cf->cur_uv)
+		sc9830_set_vddarm_uv(cf, opp->volt_uv);
+
 	mutex_unlock(&cf->lock);
 	return 0;
 }
@@ -136,7 +229,7 @@ static int sc9830_cpufreq_target_index(struct cpufreq_policy *policy, unsigned i
 static int sc9830_cpufreq_init(struct cpufreq_policy *policy)
 {
 	policy->freq_table = g_cf->freq_table;
-	policy->cpuinfo.transition_latency = 50000; /* 50 us */
+	policy->cpuinfo.transition_latency = 100000; /* 100 us incl. DCDC slew */
 	cpumask_setall(policy->cpus);
 	return 0;
 }
@@ -153,6 +246,7 @@ static struct cpufreq_driver sc9830_cpufreq_driver = {
 static int __init sc9830_cpufreq_driver_init(void)
 {
 	struct sc9830_cpufreq *cf;
+	u32 boot_uv;
 	int i, ret;
 
 	if (!of_machine_is_compatible("sprd,sc9830"))
@@ -165,18 +259,21 @@ static int __init sc9830_cpufreq_driver_init(void)
 	mutex_init(&cf->lock);
 	cf->ckg_base = ioremap(CA7_CKG_PHYS, CA7_CKG_SIZE);
 	cf->aon_base = ioremap(AON_APB_PHYS, AON_APB_SIZE);
-	if (!cf->ckg_base || !cf->aon_base) {
+	cf->adi_base = ioremap(SC9830_ADI_PHYS, SC9830_ADI_SIZE);
+	if (!cf->ckg_base || !cf->aon_base || !cf->adi_base) {
 		ret = -ENOMEM;
 		goto err_unmap;
 	}
 
 	cf->mpll_khz = sc9830_read_mpll_khz(cf);
+	boot_uv = sc9830_get_vddarm_uv(cf);
+	cf->cur_uv = boot_uv;
 
-	cf->opps[0] = (struct sc9830_opp){ 384000,           SEL_768M, 1 };
-	cf->opps[1] = (struct sc9830_opp){ 512000,           SEL_512M, 0 };
-	cf->opps[2] = (struct sc9830_opp){ cf->mpll_khz / 2, SEL_MPLL, 1 };
-	cf->opps[3] = (struct sc9830_opp){ 768000,           SEL_768M, 0 };
-	cf->opps[4] = (struct sc9830_opp){ cf->mpll_khz,     SEL_MPLL, 0 };
+	cf->opps[0] = (struct sc9830_opp){ 384000,           min(boot_uv, 950000U),  SEL_768M, 1 };
+	cf->opps[1] = (struct sc9830_opp){ 512000,           min(boot_uv, 950000U),  SEL_512M, 0 };
+	cf->opps[2] = (struct sc9830_opp){ cf->mpll_khz / 2, min(boot_uv, 1000000U), SEL_MPLL, 1 };
+	cf->opps[3] = (struct sc9830_opp){ 768000,           min(boot_uv, 1000000U), SEL_768M, 0 };
+	cf->opps[4] = (struct sc9830_opp){ cf->mpll_khz,     boot_uv,                SEL_MPLL, 0 };
 
 	for (i = 0; i < 5; i++) {
 		cf->freq_table[i].driver_data = i;
@@ -191,8 +288,8 @@ static int __init sc9830_cpufreq_driver_init(void)
 		goto err_unmap;
 	}
 
-	pr_info("sc9830-cpufreq: registered (MPLL=%u kHz, cur=%u kHz)\n",
-		cf->mpll_khz, sc9830_cpufreq_get(0));
+	pr_info("sc9830-cpufreq: registered (MPLL=%u kHz, cur=%u kHz, boot vddarm=%u uV)\n",
+		cf->mpll_khz, sc9830_cpufreq_get(0), boot_uv);
 	return 0;
 
 err_unmap:
@@ -200,10 +297,12 @@ err_unmap:
 		iounmap(cf->ckg_base);
 	if (cf->aon_base)
 		iounmap(cf->aon_base);
+	if (cf->adi_base)
+		iounmap(cf->adi_base);
 	kfree(cf);
 	return ret;
 }
 late_initcall(sc9830_cpufreq_driver_init);
 
-MODULE_DESCRIPTION("Spreadtrum SC9830 Cortex-A7 CPUFreq driver");
+MODULE_DESCRIPTION("Spreadtrum SC9830 Cortex-A7 CPUFreq + DCDC_ARM DVFS driver");
 MODULE_LICENSE("GPL");

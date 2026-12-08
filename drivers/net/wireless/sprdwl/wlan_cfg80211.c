@@ -3022,14 +3022,10 @@ int wlan_wiphy_free(wlan_info_t *wlan)
 
 int mac_addr_cfg(wlan_vif_t *vif, unsigned char vif_id)
 {
-	u8 addr[ETH_ALEN];
+	u8 addr[ETH_ALEN] = { 0x02, 0x23, 0x31, 0x10, 0x5f, 0x01 };
 
-	eth_random_addr(addr);
-	addr[0] = 0x02;
-	addr[1] = 0x23;
-	addr[2] = 0x31;
 	if (NETIF_1_ID == vif_id)
-		addr[5] ^= 0x01;
+		addr[5] = 0x02;
 	eth_hw_addr_set(vif->ndev, addr);
 	memcpy(vif->mac, addr, ETH_ALEN);
 	return OK;

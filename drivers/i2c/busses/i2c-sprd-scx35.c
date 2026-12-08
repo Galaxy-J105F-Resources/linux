@@ -59,17 +59,24 @@ static int scx35_i2c_wait_idle(struct scx35_i2c *i2c)
 	return -ETIMEDOUT;
 }
 
-static int scx35_i2c_send_cmd(struct scx35_i2c *i2c, u32 cmd, bool check_ack)
+static int scx35_i2c_send_cmd(struct scx35_i2c *i2c, u32 cmd, bool check_ack, u8 *rx_byte)
 {
 	int ret;
+	u32 ctl, val;
 
 	writel_relaxed(cmd | I2C_CMD_INT_ACK, i2c->base + I2C_CMD);
 	ret = scx35_i2c_wait_int(i2c);
 	if (ret)
 		return ret;
+
+	/* Read RX data and ACK status BEFORE writing I2C_CMD_INT_ACK (which clobbers I2C_CMD[15:8]) */
+	val = readl_relaxed(i2c->base + I2C_CMD);
+	ctl = readl_relaxed(i2c->base + I2C_CTL);
 	writel_relaxed(I2C_CMD_INT_ACK, i2c->base + I2C_CMD);
 
-	if (check_ack && (readl_relaxed(i2c->base + I2C_CTL) & I2C_CTL_ACK))
+	if (rx_byte)
+		*rx_byte = (val >> 8) & 0xff;
+	if (check_ack && (ctl & I2C_CTL_ACK))
 		return -ENXIO;
 	return 0;
 }
@@ -94,7 +101,7 @@ static int scx35_i2c_xfer_msg(struct scx35_i2c *i2c, struct i2c_msg *msg, bool s
 	u8 addr = (msg->addr << 1) | ((msg->flags & I2C_M_RD) ? 1 : 0);
 	int i, ret;
 
-	ret = scx35_i2c_send_cmd(i2c, ((u32)addr << 8) | I2C_CMD_START | I2C_CMD_WRITE, true);
+	ret = scx35_i2c_send_cmd(i2c, ((u32)addr << 8) | I2C_CMD_START | I2C_CMD_WRITE, true, NULL);
 	if (ret)
 		goto out_stop;
 
@@ -106,17 +113,16 @@ static int scx35_i2c_xfer_msg(struct scx35_i2c *i2c, struct i2c_msg *msg, bool s
 				if (stop)
 					cmd |= I2C_CMD_STOP;
 			}
-			ret = scx35_i2c_send_cmd(i2c, cmd, false);
+			ret = scx35_i2c_send_cmd(i2c, cmd, false, &msg->buf[i]);
 			if (ret)
 				goto out_stop;
-			msg->buf[i] = (readl_relaxed(i2c->base + I2C_CMD) >> 8) & 0xff;
 		}
 	} else {
 		for (i = 0; i < msg->len; i++) {
 			u32 cmd = ((u32)msg->buf[i] << 8) | I2C_CMD_WRITE;
 			if (stop && i == msg->len - 1)
 				cmd |= I2C_CMD_STOP;
-			ret = scx35_i2c_send_cmd(i2c, cmd, true);
+			ret = scx35_i2c_send_cmd(i2c, cmd, true, NULL);
 			if (ret)
 				goto out_stop;
 		}

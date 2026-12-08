@@ -15,6 +15,7 @@
 	aliases {
 		serial0 = &uart0;
 		serial1 = &uart1;
+		i2c0 = &i2c0;
 		i2c2 = &i2c2;
 		mmc0 = &emmc;
 		mmc1 = &sdio_wifi;
@@ -75,6 +76,17 @@
 		compatible = "sprd,sc2723-rtc-sc9830";
 	};
 
+	sprd-cam {
+		compatible = "sprd,sc9830-cam";
+		reg = <0x60800000 0x100000>, <0x60c00000 0x100000>;
+		reg-names = "dcam", "csi2";
+		interrupts = <GIC_SPI 45 IRQ_TYPE_LEVEL_HIGH>;
+		main-reset-gpios = <&ap_gpio 44 GPIO_ACTIVE_HIGH>;
+		main-pwdn-gpios = <&ap_gpio 46 GPIO_ACTIVE_HIGH>;
+		sub-reset-gpios = <&ap_gpio 45 GPIO_ACTIVE_HIGH>;
+		sub-pwdn-gpios = <&ap_gpio 47 GPIO_ACTIVE_HIGH>;
+	};
+
 	sprd-marlin {
 		compatible = "sprd,marlin";
 		wake-ack-gpios = <&ap_gpio 97 GPIO_ACTIVE_HIGH>;
@@ -94,6 +106,10 @@
 };
 
 &uart1 {
+	status = "okay";
+};
+
+&i2c0 {
 	status = "okay";
 };
 

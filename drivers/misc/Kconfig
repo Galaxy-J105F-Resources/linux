@@ -583,6 +583,13 @@ config TC9564_PCI
 	  quirk causes the ranges property in the endpoint's devicetree
 	  node to be updated dynamically.
 
+config SC2723_TSP_POWER
+	tristate "SM-J105F touch panel supply"
+	depends on (ARCH_SPRD || COMPILE_TEST) && OF
+	help
+	  Switches on the PMIC rail that feeds the touch panel of the
+	  Samsung SM-J105F.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

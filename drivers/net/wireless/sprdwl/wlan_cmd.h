@@ -102,7 +102,6 @@ enum wlan_cmd_disconnect_reason
 	AP_DEAUTH = 0xc4,
 };
 
-#ifdef CONFIG_MACH_SAMSUNG
 enum WLNPI_CMD_TYPE {
         HOST_TO_MARLIN_CMD = 1,
         MARLIN_TO_HOST_REPLY,
@@ -113,7 +112,6 @@ struct npi_cmd_hdr {
         unsigned char subtype;
         unsigned short len;
 } __attribute__ ((packed));
-#endif
 
 struct wlan_cmd_add_key
 {
@@ -415,8 +413,9 @@ extern int wlan_cmd_set_ft_ie(unsigned char vif_id, const unsigned char *ies, un
 extern int wlan_cmd_update_ft_ies( unsigned char vif_id, struct cfg80211_update_ft_ies_params *ft_ies);
 extern int wlan_cmd_assert(unsigned char vif_id, unsigned int reason_code);
 extern int wlan_cmd_assert(unsigned char vif_id, unsigned int reason_code);
-#ifdef CONFIG_MACH_SAMSUNG
 extern int wlan_cmd_set_cap(unsigned int cap);
+extern void wlan_cmd_apply_powersave(void);
+#ifdef CONFIG_MACH_SAMSUNG
 extern int wlan_cmd_set_psm_cap(void);
 #endif
 extern void cfg80211_report_scan_frame(unsigned char vif_id, unsigned char *pData, int len);

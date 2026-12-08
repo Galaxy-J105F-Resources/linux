@@ -2699,6 +2699,7 @@ static int itm_wlan_change_mode(wlan_vif_t *vif, enum nl80211_iftype type)
 		return -EIO;
 	vif->wdev.iftype = type;
 	vif->mode = mode;
+	wlan_cmd_apply_powersave();
 #ifdef CONFIG_MACH_SAMSUNG
 	wlan_cmd_set_psm_cap();
 #endif

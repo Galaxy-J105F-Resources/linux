@@ -967,7 +967,6 @@ int wlan_cmd_assert(unsigned char vif_id, unsigned int reason_code)
 	wlan_cmd_send_to_ic(vif_id, (unsigned char *)(assert_cmd), dataLen, WIFI_CMD_ASSERT);
 	return 0;
 }
-#ifdef CONFIG_MACH_SAMSUNG
 int wlan_cmd_set_cap(unsigned int cap)
 {
   #define WLNPI_CMD_SET_WLAN_CAP (40)
@@ -993,6 +992,7 @@ int wlan_cmd_set_cap(unsigned int cap)
          return ret;
 }
 
+#ifdef CONFIG_MACH_SAMSUNG
 int wlan_cmd_set_psm_cap(void)
 {
   #define PSM_PATH "/data/.psm.info"
@@ -1329,3 +1329,31 @@ int wlan_cmd_set_suspend_mode(unsigned char vif_id, bool enable)
     return wlan_cmd_send_recv(vif_id, (unsigned char *)cmd, sizeof(struct suspend_cmd),
             WIFI_CMD_MULTICAST_FILTER, CMD_WAIT_TIMEOUT);
 }
+
+/*
+ * With its own power saving on, the chip holds packets back until a later
+ * beacon, which shows up as stalls of 100 ms and more. Off by default, since
+ * the phone is used as a server; sprdwl.powersave=1 turns it back on.
+ */
+static bool powersave;
+
+void wlan_cmd_apply_powersave(void)
+{
+	/* bit 0: sleep as a station, bit 1: sleep as a P2P client */
+	wlan_cmd_set_cap(powersave ? 0x3 : 0x0);
+}
+
+static int powersave_set(const char *val, const struct kernel_param *kp)
+{
+	int ret = param_set_bool(val, kp);
+
+	if (!ret && g_wlan.cmd.mem)
+		wlan_cmd_apply_powersave();
+	return ret;
+}
+
+static const struct kernel_param_ops powersave_ops = {
+	.set = powersave_set,
+	.get = param_get_bool,
+};
+module_param_cb(powersave, &powersave_ops, &powersave, 0644);

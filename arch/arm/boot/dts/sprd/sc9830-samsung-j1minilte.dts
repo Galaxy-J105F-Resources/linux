@@ -60,6 +60,13 @@
 			no-map;
 		};
 	};
+	backlight: backlight {
+		compatible = "kinetic,ktd2801";
+		ctrl-gpios = <&ap_gpio 138 GPIO_ACTIVE_HIGH>;
+		max-brightness = <255>;
+		default-brightness = <100>;
+	};
+
 	sprd-marlin {
 		compatible = "sprd,marlin";
 		wake-ack-gpios = <&ap_gpio 97 GPIO_ACTIVE_HIGH>;

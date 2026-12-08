@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SC9830_GPU_POWER
+	tristate "Spreadtrum SC9830 GPU power domain and clock"
+	depends on (ARCH_SPRD || COMPILE_TEST) && PM && OF && COMMON_CLK
+	select MFD_SYSCON
+	select PM_GENERIC_DOMAINS
+	help
+	  Powers the Mali-400 of the SC9830 up and down and selects its core
+	  clock, so that the lima driver can use it.

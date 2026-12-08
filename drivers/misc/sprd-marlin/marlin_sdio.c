@@ -675,18 +675,33 @@ EXPORT_SYMBOL_GPL(set_sprd_download_fin);
 int set_marlin_wakeup(unsigned int chn, unsigned int user_id)
 {
 	struct marlin_dev *m = g_marlin;
+	int woken;
 
 	if (!m || !atomic_read(&m->dl_finished))
 		return -EAGAIN;
 
-	if (gpiod_get_value_cansleep(m->gpio_wake_ack))
+	if (gpiod_get_value_cansleep(m->gpio_wake_ack)) {
+		gpiod_set_value_cansleep(m->gpio_wake_out, 0);
 		return 0;
+	}
+
+	/* Guarantee a clean 0 -> 1 rising edge on wake_out (GPIO 133) */
+	gpiod_set_value_cansleep(m->gpio_wake_out, 0);
+	udelay(50);
 
 	reinit_completion(&m->wake_ack_done);
 	gpiod_set_value_cansleep(m->gpio_wake_out, 1);
-	if (!wait_for_completion_timeout(&m->wake_ack_done, msecs_to_jiffies(100))) {
-		if (!gpiod_get_value_cansleep(m->gpio_wake_ack))
-			dev_warn_ratelimited(m->dev, "marlin wake_ack timeout\n");
+
+	woken = wait_for_completion_timeout(&m->wake_ack_done,
+					    msecs_to_jiffies(100)) ||
+		gpiod_get_value_cansleep(m->gpio_wake_ack);
+
+	/* Stock protocol: pull wake_out back low immediately after wake_ack */
+	gpiod_set_value_cansleep(m->gpio_wake_out, 0);
+
+	if (!woken) {
+		dev_warn_ratelimited(m->dev, "marlin wake_ack timeout\n");
+		return -ETIMEDOUT;
 	}
 	return 0;
 }

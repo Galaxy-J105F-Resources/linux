@@ -889,6 +889,8 @@ struct net_device_ops wlan_ops =
 	.ndo_start_xmit           = wlan_xmit,
 	.ndo_get_stats            = wlan_status,
 	.ndo_tx_timeout           = wlan_tx_timeout,
+	.ndo_set_mac_address      = eth_mac_addr,
+	.ndo_validate_addr        = eth_validate_addr,
 };
 
 static void wlan_early_suspend(struct early_suspend *es)

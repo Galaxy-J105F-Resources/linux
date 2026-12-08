@@ -568,6 +568,13 @@ config MCHP_LAN966X_PCI
 	    - lan966x-miim (MDIO_MSCC_MIIM)
 	    - lan966x-switch (LAN966X_SWITCH)
 
+config SC2723_TSP_POWER
+	tristate "SM-J105F touch panel supply"
+	depends on (ARCH_SPRD || COMPILE_TEST) && OF
+	help
+	  Switches on the PMIC rail that feeds the touch panel of the
+	  Samsung SM-J105F.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"

@@ -1536,7 +1536,7 @@ TX_SLEEP:
 	sdiodev_readchn_uninit(8);
 	sdiodev_readchn_uninit(9);
 	mdbg_sdio_read();
-	del_timer_sync(&(g_wlan.hw.wakeup_timer));
+	timer_delete_sync(&(g_wlan.hw.wakeup_timer));
 	printke("%s exit\n", __func__);
 	atomic_set(&(g_wlan.wlan_trans.exit_status), 1);
 	core_up();

@@ -16,6 +16,7 @@
 		serial0 = &uart0;
 		serial1 = &uart1;
 		i2c0 = &i2c0;
+		i2c1 = &i2c1;
 		i2c2 = &i2c2;
 		mmc0 = &emmc;
 		mmc1 = &sdio_wifi;
@@ -72,6 +73,10 @@
 		compatible = "sprd,sc2723-fgu-sc9830";
 	};
 
+	touch-power {
+		compatible = "sprd,sc2723-tsp-power";
+	};
+
 	rtc-sc2723 {
 		compatible = "sprd,sc2723-rtc-sc9830";
 	};
@@ -111,6 +116,17 @@
 
 &i2c0 {
 	status = "okay";
+};
+
+&i2c1 {
+	status = "okay";
+
+	touchscreen@48 {
+		compatible = "melfas,mip4_ts";
+		reg = <0x48>;
+		interrupt-parent = <&ap_gpio>;
+		interrupts = <142 IRQ_TYPE_LEVEL_LOW>;
+	};
 };
 
 &i2c2 {

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SPRD_MARLIN
+	tristate "Spreadtrum Marlin SC2331 connectivity power, FW loader, and SDIO transport"
+	depends on MMC && GPIOLIB && FW_LOADER
+	help
+	  Power control, UART0 FDL1 loader, SDIO firmware/calibration loader,
+	  and SDIO channel transport for Spreadtrum Marlin SC2331 Wi-Fi SoC
+	  on SC9830 (Samsung Galaxy J1 Mini LTE).

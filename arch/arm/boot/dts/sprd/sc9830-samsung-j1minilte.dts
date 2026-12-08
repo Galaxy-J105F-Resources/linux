@@ -4,6 +4,7 @@
 /memreserve/ 0x87800000 0x00500000;
 /memreserve/ 0x89600000 0x04280000;
 
+#include <dt-bindings/gpio/gpio.h>
 #include "sc9830.dtsi"
 
 / {
@@ -12,8 +13,11 @@
 	sprd,sc-id = <0x2666 0x03 0x20000>;
 
 	aliases {
+		serial0 = &uart0;
 		serial1 = &uart1;
 		i2c2 = &i2c2;
+		mmc0 = &emmc;
+		mmc1 = &sdio_wifi;
 	};
 
 	chosen {
@@ -56,6 +60,22 @@
 			no-map;
 		};
 	};
+	sprd-marlin {
+		compatible = "sprd,marlin";
+		wake-ack-gpios = <&ap_gpio 97 GPIO_ACTIVE_HIGH>;
+		data-irq-gpios = <&ap_gpio 132 GPIO_ACTIVE_HIGH>;
+		wake-out-gpios = <&ap_gpio 133 GPIO_ACTIVE_HIGH>;
+		io-ready-gpios = <&ap_gpio 30 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&ap_gpio 130 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&sdio_wifi {
+	status = "okay";
+};
+
+&uart0 {
+	status = "disabled";
 };
 
 &uart1 {

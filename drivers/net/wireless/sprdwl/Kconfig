@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SPRDWL_SC2331
+	tristate "Spreadtrum SC2331 (Marlin) SDIO Wi-Fi driver"
+	depends on CFG80211 && SPRD_MARLIN
+	help
+	  STA/WPA2 wireless driver for Spreadtrum Marlin SC2331 Wi-Fi over SDIO.

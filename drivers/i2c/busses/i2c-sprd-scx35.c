@@ -20,6 +20,7 @@
 #define I2C_CTL_ACK		BIT(1)
 #define I2C_CTL_BUSY		BIT(2)
 #define I2C_CTL_EN		BIT(4)
+#define I2C_CTL_PULLUP		BIT(10)
 
 #define I2C_CMD_INT_ACK		BIT(0)
 #define I2C_CMD_TX_ACK		BIT(1)
@@ -33,6 +34,7 @@ struct scx35_i2c {
 	void __iomem *base;
 	struct i2c_adapter adap;
 	u32 bus_freq;
+	bool pull_up;
 };
 
 static int scx35_i2c_wait_int(struct scx35_i2c *i2c)
@@ -59,20 +61,42 @@ static int scx35_i2c_wait_idle(struct scx35_i2c *i2c)
 	return -ETIMEDOUT;
 }
 
+static int scx35_i2c_wait_int_clear(struct scx35_i2c *i2c)
+{
+	int loops = 5000;
+
+	while (--loops) {
+		if (!(readl_relaxed(i2c->base + I2C_CTL) & I2C_CTL_INT))
+			return 0;
+		udelay(1);
+	}
+	return -ETIMEDOUT;
+}
+
 static int scx35_i2c_send_cmd(struct scx35_i2c *i2c, u32 cmd, bool check_ack, u8 *rx_byte)
 {
 	int ret;
 	u32 ctl, val;
 
-	writel_relaxed(cmd | I2C_CMD_INT_ACK, i2c->base + I2C_CMD);
+	writel_relaxed(cmd, i2c->base + I2C_CMD);
 	ret = scx35_i2c_wait_int(i2c);
 	if (ret)
 		return ret;
+	/*
+	 * The interrupt can come before the command has finished. Taking the
+	 * byte or starting the next command then loses data.
+	 */
+	ret = scx35_i2c_wait_idle(i2c);
+	if (ret)
+		return ret;
 
-	/* Read RX data and ACK status BEFORE writing I2C_CMD_INT_ACK (which clobbers I2C_CMD[15:8]) */
 	val = readl_relaxed(i2c->base + I2C_CMD);
 	ctl = readl_relaxed(i2c->base + I2C_CTL);
-	writel_relaxed(I2C_CMD_INT_ACK, i2c->base + I2C_CMD);
+	writel_relaxed((val & 0xff00) | I2C_CMD_INT_ACK, i2c->base + I2C_CMD);
+	/* or the next wait would see this command's interrupt */
+	ret = scx35_i2c_wait_int_clear(i2c);
+	if (ret)
+		return ret;
 
 	if (rx_byte)
 		*rx_byte = (val >> 8) & 0xff;
@@ -92,7 +116,8 @@ static void scx35_i2c_hw_init(struct scx35_i2c *i2c)
 
 	writel_relaxed(div & 0xffff, i2c->base + I2C_CLKD0);
 	writel_relaxed((div >> 16) & 0xffff, i2c->base + I2C_CLKD1);
-	writel_relaxed(I2C_CTL_EN, i2c->base + I2C_CTL);
+	writel_relaxed(I2C_CTL_EN | (i2c->pull_up ? I2C_CTL_PULLUP : 0),
+		       i2c->base + I2C_CTL);
 	writel_relaxed(I2C_CMD_INT_ACK, i2c->base + I2C_CMD);
 }
 
@@ -194,6 +219,9 @@ static int scx35_i2c_probe(struct platform_device *pdev)
 
 	if (of_property_read_u32(pdev->dev.of_node, "clock-frequency", &i2c->bus_freq))
 		i2c->bus_freq = 100000;
+
+	i2c->pull_up = of_property_read_bool(pdev->dev.of_node,
+					     "sprd,pull-up-mode");
 
 	scx35_i2c_hw_init(i2c);
 

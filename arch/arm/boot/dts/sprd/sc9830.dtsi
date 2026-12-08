@@ -155,9 +155,15 @@
 
 		timer_evt: timer@40050000 {
 			compatible = "sprd,scx35-timer-evt";
-			reg = <0x40050000 0x20>;
-			interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>;
+			/* one block and interrupt per core */
+			reg = <0x40050000 0x20>, <0x40220000 0x20>,
+			      <0x40320000 0x20>, <0x40330000 0x20>;
+			interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 29 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 119 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&ext_32k>;
+			sprd,aon-apb = <&aon_apb>;
 		};
 
 		timer_src: timer@40050020 {

@@ -1331,14 +1331,17 @@ static int wlan_cfg80211_disconnect(struct wiphy *wiphy,
 }
 
 static int wlan_cfg80211_add_key(struct wiphy *wiphy,
-				     struct net_device *netdev, int link_id, u8 idx,
+				     struct wireless_dev *wdev, int link_id, u8 idx,
 				     bool pairwise, const u8 *mac_addr,
 				     struct key_params *params)
 {
+	struct net_device *netdev = wdev->netdev;
 	wlan_vif_t      *vif;
 	unsigned char        vif_id;
 	int ret;
 	unsigned char key[32];
+	if (!netdev)
+		return -EINVAL;
 	vif = ndev_to_vif(netdev);
 	vif_id = vif->id;
 	if(ITM_NONE_MODE == vif->mode)
@@ -1359,13 +1362,16 @@ static int wlan_cfg80211_add_key(struct wiphy *wiphy,
 }
 
 static int wlan_cfg80211_del_key(struct wiphy *wiphy,
-                                     struct net_device *ndev, int link_id,
+                                     struct wireless_dev *wdev, int link_id,
                                      unsigned char key_index, bool pairwise,
                                      const unsigned char *mac_addr)
 {
+	struct net_device *ndev = wdev->netdev;
 	wlan_vif_t      *vif;
 	unsigned char        vif_id;
 
+	if (!ndev)
+		return -EINVAL;
 	vif = ndev_to_vif(ndev);
 	vif_id = vif->id;
 	if(ITM_NONE_MODE == vif->mode)
@@ -1412,7 +1418,7 @@ static int wlan_cfg80211_set_default_key(struct wiphy *wiphy, struct net_device 
 	return 0;
 }
 
-static int wlan_cfg80211_set_wiphy_params(struct wiphy *wiphy, unsigned int changed)
+static int wlan_cfg80211_set_wiphy_params(struct wiphy *wiphy, int radio_idx, u32 changed)
 {
 	int ret;
 	wlan_vif_t      *vif;
@@ -1445,8 +1451,9 @@ static int wlan_cfg80211_set_wiphy_params(struct wiphy *wiphy, unsigned int chan
 	return 0;
 }
 
-static int wlan_cfg80211_get_station(struct wiphy *wiphy, struct net_device *dev, const u8 *mac, struct station_info *sinfo)
+static int wlan_cfg80211_get_station(struct wiphy *wiphy, struct wireless_dev *wdev, const u8 *mac, struct station_info *sinfo)
 {
+	struct net_device *dev = wdev->netdev;
 	unsigned char signal, noise;
 	int rate, ret, i, failed;
 	wlan_vif_t    *vif;
@@ -1456,6 +1463,8 @@ static int wlan_cfg80211_get_station(struct wiphy *wiphy, struct net_device *dev
 	static int cfg80211_get_station_txrate;
 	static int cfg80211_get_station_txfailed;
 
+	if (!dev)
+		return -EINVAL;
 	vif = ndev_to_vif(dev);
 	vif_id = vif->id;
 	if(ITM_NONE_MODE == vif->mode)
@@ -1694,7 +1703,7 @@ void cfg80211_report_connect_result(unsigned char vif_id, unsigned char *pData, 
 out:
 	if (vif->cfg80211.scan_request && (atomic_add_unless(&vif->cfg80211.scan_status, 1, 1) == 1))
 	{
-		del_timer_sync(&vif->cfg80211.scan_timeout);
+		timer_delete_sync(&vif->cfg80211.scan_timeout);
 		sprd_cfg80211_scan_done(vif->cfg80211.scan_request, true);
 		vif->cfg80211.scan_request = NULL;
 		wake_unlock(&vif->cfg80211.scan_done_lock);
@@ -1724,7 +1733,7 @@ void cfg80211_report_disconnect_done(unsigned char vif_id, unsigned char *pData,
 	memcpy(&reason_code, pData, 2);
 	if (vif->cfg80211.scan_request &&  (atomic_add_unless(&vif->cfg80211.scan_status, 1, 1) == 1))
 	{
-		del_timer_sync(&vif->cfg80211.scan_timeout);
+		timer_delete_sync(&vif->cfg80211.scan_timeout);
 		sprd_cfg80211_scan_done(vif->cfg80211.scan_request, true);
 		vif->cfg80211.scan_request = NULL;
 		wake_unlock(&vif->cfg80211.scan_done_lock);
@@ -1779,7 +1788,7 @@ void cfg80211_report_disconnect_done(unsigned char vif_id, unsigned char *pData,
 
 static void wlan_scan_timeout(struct timer_list *t)
 {
-	wlan_vif_t *vif = from_timer(vif, t, cfg80211.scan_timeout);
+	wlan_vif_t *vif = timer_container_of(vif, t, cfg80211.scan_timeout);
 
 	printkd("%s()\n", __func__);
 	if (vif->cfg80211.scan_request &&  (atomic_add_unless(&vif->cfg80211.scan_status, 1, 1) == 1))
@@ -1912,7 +1921,7 @@ void cfg80211_report_scan_done(unsigned char vif_id, unsigned char *pData, int l
 	}
 
 	kfree(mgmt);
-	del_timer_sync(&vif->cfg80211.scan_timeout);
+	timer_delete_sync(&vif->cfg80211.scan_timeout);
 	sprd_cfg80211_scan_done(vif->cfg80211.scan_request, aborted);
 	vif->cfg80211.scan_request = NULL;
 	wake_unlock(&vif->cfg80211.scan_done_lock);
@@ -1922,7 +1931,7 @@ void cfg80211_report_scan_done(unsigned char vif_id, unsigned char *pData, int l
 	return;
 
 out:
-	del_timer_sync(&vif->cfg80211.scan_timeout);
+	timer_delete_sync(&vif->cfg80211.scan_timeout);
 	sprd_cfg80211_scan_done(vif->cfg80211.scan_request, true);
 	vif->cfg80211.scan_request = NULL;
 	wake_unlock(&vif->cfg80211.scan_done_lock);
@@ -2153,7 +2162,7 @@ void cfg80211_report_scan_frame(unsigned char vif_id, unsigned char *pData, int 
 	{
 		printkd("[%s %d][report-ssid][NULL]\n", __func__, vif_id);
 	}
-	del_timer_sync(&vif->cfg80211.scan_timeout);
+	timer_delete_sync(&vif->cfg80211.scan_timeout);
 	sprd_cfg80211_scan_done(vif->cfg80211.scan_request, false);
 	vif->cfg80211.scan_request = NULL;
 	scan_num = 0;
@@ -2996,7 +3005,7 @@ int wlan_wiphy_free(wlan_info_t *wlan)
 			atomic_dec(&vif->cfg80211.scan_status);
 		}
 		wake_lock_destroy(&vif->cfg80211.scan_done_lock);
-		del_timer_sync(&( vif->cfg80211.scan_timeout) );
+		timer_delete_sync(&( vif->cfg80211.scan_timeout) );
 		vfree(vif->cfg80211.scan_frame_array);
 		vif->cfg80211.scan_frame_array = NULL;
 	}

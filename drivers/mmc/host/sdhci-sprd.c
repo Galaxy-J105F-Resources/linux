@@ -822,8 +822,7 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 		sprd_host = TO_SPRD_HOST(host);
 		sprd_host->clk_sdio = devm_clk_get(&pdev->dev, "sdio");
 		if (IS_ERR(sprd_host->clk_sdio)) {
-			ret = PTR_ERR(sprd_host->clk_sdio);
-			goto pltfm_free;
+			return PTR_ERR(sprd_host->clk_sdio);
 		}
 		pltfm_host->clk = sprd_host->clk_sdio;
 		sprd_host->base_rate = clk_get_rate(sprd_host->clk_sdio);

@@ -152,7 +152,7 @@ static int sm5701_probe(struct i2c_client *client)
 		return dev_err_probe(&client->dev, ret, "failed to communicate with SM5701\n");
 
 	psy_cfg.drv_data = chg;
-	psy_cfg.of_node = client->dev.of_node;
+	psy_cfg.fwnode = dev_fwnode(&client->dev);
 	chg->psy = devm_power_supply_register(&client->dev, &sm5701_psy_desc, &psy_cfg);
 	if (IS_ERR(chg->psy))
 		return PTR_ERR(chg->psy);

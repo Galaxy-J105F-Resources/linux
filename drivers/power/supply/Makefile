@@ -136,3 +136,4 @@ obj-$(CONFIG_FUEL_GAUGE_MM8013)	+= mm8013.o
 obj-$(CONFIG_MACSMC_POWER)	+= macsmc-power.o
 obj-$(CONFIG_CHARGER_MAX77759)	+= max77759_charger.o
 obj-$(CONFIG_CHARGER_SM5701)	+= sm5701_charger.o
+obj-$(CONFIG_BATTERY_SC2723_SC9830) += sc2723_fgu_sc9830.o

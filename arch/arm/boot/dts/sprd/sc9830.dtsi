@@ -58,6 +58,13 @@
 		clock-output-names = "clk_emmc";
 	};
 
+	clk_sdio1: clock-sdio1 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <96000000>;
+		clock-output-names = "clk_sdio1";
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <1>;
@@ -81,6 +88,16 @@
 		pmu_apb: syscon@402b0000 {
 			compatible = "sprd,sc9830-pmu-apb", "syscon";
 			reg = <0x402b0000 0x10000>;
+		};
+
+		ap_gpio: gpio@40280000 {
+			compatible = "sprd,sc9860-gpio";
+			reg = <0x40280000 0x1000>;
+			interrupts = <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
 		};
 
 		aon_apb: syscon@402e0000 {
@@ -121,6 +138,21 @@
 			no-sdio;
 		};
 
+		sdio_wifi: mmc@20400000 {
+			compatible = "sprd,sc9830-sdhci";
+			reg = <0x20400000 0x1000>;
+			interrupts = <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk_sdio1>, <&ext_26m>;
+			clock-names = "sdio", "enable";
+			max-frequency = <25000000>;
+			bus-width = <4>;
+			non-removable;
+			no-1-8-v;
+			no-sd;
+			no-mmc;
+			status = "disabled";
+		};
+
 		timer_evt: timer@40050000 {
 			compatible = "sprd,scx35-timer-evt";
 			reg = <0x40050000 0x20>;
@@ -132,6 +164,15 @@
 			compatible = "sprd,scx35-timer-src";
 			reg = <0x40050020 0x20>;
 			clocks = <&ext_32k>;
+		};
+
+		uart0: serial@70000000 {
+			compatible = "sprd,sc9836-uart";
+			reg = <0x70000000 0x100>;
+			interrupts = <GIC_SPI 2 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&ext_26m>, <&ext_26m>, <&ext_26m>;
+			clock-names = "uart", "source", "enable";
+			status = "disabled";
 		};
 
 		uart1: serial@70100000 {

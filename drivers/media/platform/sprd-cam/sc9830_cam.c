@@ -3,9 +3,9 @@
  * Spreadtrum SC9830 / SCX35L MIPI CSI-2 + DCAM Path0 V4L2 camera driver
  *
  * Dual-camera support for Samsung Galaxy J1 Mini LTE (SM-J105F):
- *  - /dev/video0: Front VGA YUV422 sensor (SR030PC50 @ i2c0 0x30, CSI2 D-PHY B, 1-lane)
- *  - /dev/video1: Rear 5MP RAW10 sensor (HI544 @ i2c0 0x28, CSI2 D-PHY A, 2-lane,
+ *  - /dev/video0: Rear 5MP RAW10 sensor (HI544 @ i2c0 0x28, CSI2 D-PHY A, 2-lane,
  *                 hardware-cropped 1280x960 loose 16-bit SGBRG10)
+ *  - /dev/video1: Front VGA YUV422 sensor (SR030PC50 @ i2c0 0x30, CSI2 D-PHY B, 1-lane)
  */
 
 #include <linux/delay.h>
@@ -1125,20 +1125,6 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_i2c;
 
-	if (hw->front.present) {
-		hw->front.id           = SENSOR_FRONT_SR030;
-		hw->front.width        = SR030_WIDTH;
-		hw->front.height       = SR030_HEIGHT;
-		hw->front.pixfmt       = V4L2_PIX_FMT_YUYV;
-		hw->front.bytesperline = SR030_BYTESPERLINE;
-		hw->front.sizeimage    = SR030_SIZEIMAGE;
-		hw->front.card_name    = "SC9830 Front SR030PC50 VGA";
-		hw->front.dev_name     = "sc9830-sr030pc50";
-		ret = sc9830_register_cam_dev(hw, &hw->front);
-		if (ret)
-			goto err_v4l2;
-	}
-
 	if (hw->rear.present) {
 		hw->rear.id           = SENSOR_REAR_HI544;
 		hw->rear.width        = HI544_WIDTH;
@@ -1150,14 +1136,30 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 		hw->rear.dev_name     = "sc9830-hi544";
 		ret = sc9830_register_cam_dev(hw, &hw->rear);
 		if (ret)
-			goto err_unreg_front;
+			goto err_v4l2;
+	}
+
+	if (hw->front.present) {
+		hw->front.id           = SENSOR_FRONT_SR030;
+		hw->front.width        = SR030_WIDTH;
+		hw->front.height       = SR030_HEIGHT;
+		hw->front.pixfmt       = V4L2_PIX_FMT_YUYV;
+		hw->front.bytesperline = SR030_BYTESPERLINE;
+		hw->front.sizeimage    = SR030_SIZEIMAGE;
+		hw->front.card_name    = "SC9830 Front SR030PC50 VGA";
+		hw->front.dev_name     = "sc9830-sr030pc50";
+		ret = sc9830_register_cam_dev(hw, &hw->front);
+		if (ret)
+			goto err_unreg_rear;
 	}
 
 	return 0;
 
-err_unreg_front:
-	if (hw->front.present)
-		video_unregister_device(&hw->front.vdev);
+err_unreg_rear:
+	if (hw->rear.present) {
+		video_unregister_device(&hw->rear.vdev);
+		v4l2_ctrl_handler_free(&hw->rear.ctrl_handler);
+	}
 err_v4l2:
 	v4l2_device_unregister(&hw->v4l2_dev);
 err_i2c:

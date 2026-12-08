@@ -107,6 +107,22 @@
 		clock-output-names = "clk_gpu_512m";
 	};
 
+	/* The gate is switched by the GPU power domain; the rate is not known. */
+	clk_gpu_bus: clock-gpu-bus {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <128000000>;
+		clock-output-names = "clk_gpu_bus";
+	};
+
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-256000000 {
+			opp-hz = /bits/ 64 <256000000>;
+		};
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <1>;
@@ -262,6 +278,25 @@
 			sprd,aon-apb = <&aon_apb>;
 			#clock-cells = <0>;
 			#power-domain-cells = <0>;
+		};
+
+		gpu: gpu@60000000 {
+			compatible = "sprd,sc9830-mali", "arm,mali-400";
+			reg = <0x60000000 0x10000>;
+			/* one line shared by all the units */
+			interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "gp", "gpmmu", "pp0", "ppmmu0",
+					  "pp1", "ppmmu1", "pmu";
+			clocks = <&clk_gpu_bus>, <&gpu_power>;
+			clock-names = "bus", "core";
+			power-domains = <&gpu_power>;
+			operating-points-v2 = <&gpu_opp_table>;
 		};
 
 		thermal: thermal@402f0000 {

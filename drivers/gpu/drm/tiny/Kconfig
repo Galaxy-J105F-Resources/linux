@@ -98,6 +98,17 @@ config DRM_PIXPAPER
 
 	  If M is selected, the module will be built as pixpaper.ko.
 
+config DRM_SC9830_TAKEOVER
+	tristate "SC9830 display, taken over from the boot loader"
+	depends on DRM && OF && (ARCH_SPRD || COMPILE_TEST)
+	select DRM_CLIENT_SELECTION
+	select DRM_GEM_DMA_HELPER
+	select DRM_KMS_HELPER
+	help
+	  Page flipping on the display the boot loader set up on the
+	  Spreadtrum SC9830, as found in the Samsung SM-J105F. Panel and
+	  DSI link are left as they are.
+
 config TINYDRM_HX8357D
 	tristate "DRM support for HX8357D display panels"
 	depends on DRM && SPI

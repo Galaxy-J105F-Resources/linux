@@ -29,6 +29,7 @@ obj-y += raspberrypi/
 obj-y += renesas/
 obj-y += rockchip/
 obj-y += samsung/
+obj-$(CONFIG_VIDEO_SPRD_SC9830_CAM) += sprd-cam/
 obj-y += st/
 obj-y += sunxi/
 obj-y += synopsys/

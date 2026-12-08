@@ -166,14 +166,31 @@ static const struct i2c_algorithm scx35_i2c_algo = {
 static int scx35_i2c_probe(struct platform_device *pdev)
 {
 	struct scx35_i2c *i2c;
+	struct resource *res;
 
 	i2c = devm_kzalloc(&pdev->dev, sizeof(*i2c), GFP_KERNEL);
 	if (!i2c)
 		return -ENOMEM;
 
-	i2c->base = devm_platform_ioremap_resource(pdev, 0);
+	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	i2c->base = devm_ioremap_resource(&pdev->dev, res);
 	if (IS_ERR(i2c->base))
 		return PTR_ERR(i2c->base);
+
+	/* Ensure AP_APB_EB gate and 26 MHz source clock are enabled for I2C0..4 */
+	if (res && res->start >= 0x70500000 && res->start <= 0x70900000) {
+		u32 idx = (res->start - 0x70500000) >> 20;
+		void __iomem *apb = ioremap(0x71300000, 0x10);
+		void __iomem *clk = ioremap(0x21500068 + idx * 4, 0x4);
+		if (apb) {
+			writel_relaxed(readl_relaxed(apb) | BIT(8 + idx), apb);
+			iounmap(apb);
+		}
+		if (clk) {
+			writel_relaxed(0, clk);
+			iounmap(clk);
+		}
+	}
 
 	if (of_property_read_u32(pdev->dev.of_node, "clock-frequency", &i2c->bus_freq))
 		i2c->bus_freq = 100000;

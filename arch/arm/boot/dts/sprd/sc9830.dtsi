@@ -290,6 +290,13 @@
 			#power-domain-cells = <0>;
 		};
 
+		dispc: display@20800000 {
+			compatible = "sprd,sc9830-dispc-takeover";
+			reg = <0x20800000 0x1000>;
+			interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
+			status = "disabled";
+		};
+
 		gpu: gpu@60000000 {
 			compatible = "sprd,sc9830-mali", "arm,mali-400";
 			reg = <0x60000000 0x10000>;

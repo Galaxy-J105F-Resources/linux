@@ -48,6 +48,14 @@
 		#size-cells = <1>;
 		ranges;
 
+		/* scanout buffers must be contiguous */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			linux,cma-default;
+			size = <0x02000000>;
+		};
+
 		ramoops@86b00000 {
 			compatible = "ramoops";
 			reg = <0x86b00000 0x00100000>;
@@ -116,6 +124,11 @@
 
 &i2c0 {
 	status = "okay";
+};
+
+&dispc {
+	status = "okay";
+	sprd,boot-framebuffer = <&fb_reserved>;
 };
 
 &i2c1 {

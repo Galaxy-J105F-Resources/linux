@@ -65,6 +65,48 @@
 		clock-output-names = "clk_sdio1";
 	};
 
+	clk_gpu_153m: clock-gpu-153m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <153600000>;
+		clock-output-names = "clk_gpu_153m";
+	};
+
+	clk_gpu_192m: clock-gpu-192m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <192000000>;
+		clock-output-names = "clk_gpu_192m";
+	};
+
+	clk_gpu_256m: clock-gpu-256m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <256000000>;
+		clock-output-names = "clk_gpu_256m";
+	};
+
+	clk_gpu_307m: clock-gpu-307m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <307200000>;
+		clock-output-names = "clk_gpu_307m";
+	};
+
+	clk_gpu_384m: clock-gpu-384m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <384000000>;
+		clock-output-names = "clk_gpu_384m";
+	};
+
+	clk_gpu_512m: clock-gpu-512m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <512000000>;
+		clock-output-names = "clk_gpu_512m";
+	};
+
 	soc {
 		compatible = "simple-bus";
 		#address-cells = <1>;
@@ -208,6 +250,18 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
+		};
+
+		/* The register is the GPU core clock select, inside the GPU domain. */
+		gpu_power: gpu-power@60100004 {
+			compatible = "sprd,sc9830-gpu-power";
+			reg = <0x60100004 0x4>;
+			clocks = <&clk_gpu_153m>, <&clk_gpu_192m>, <&clk_gpu_256m>,
+				 <&clk_gpu_307m>, <&clk_gpu_384m>, <&clk_gpu_512m>;
+			sprd,pmu-apb = <&pmu_apb>;
+			sprd,aon-apb = <&aon_apb>;
+			#clock-cells = <0>;
+			#power-domain-cells = <0>;
 		};
 
 		thermal: thermal@402f0000 {

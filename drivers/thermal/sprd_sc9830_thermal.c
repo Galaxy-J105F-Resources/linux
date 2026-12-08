@@ -3,6 +3,7 @@
  * Spreadtrum SC9830 / SCX35L SoC thermal sensor driver
  */
 
+#include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
@@ -13,11 +14,21 @@
 
 #define REG_AON_APB_EB1		0x0004
 #define BIT_THM_EB		BIT(1)
+#define REG_AON_APB_RST1	0x000c
+#define BIT_THM_SOFT_RST	BIT(1)
+#define REG_AON_APB_RTC_EB	0x0010
+/* The sensors' 32 kHz clocks; without them nothing is ever sampled. */
+#define BITS_THM_RTC_EB		GENMASK(14, 10)
 
 #define THM_CTRL		0x0000
+#define THM_INT_CTRL		0x0004
 #define SENSOR_CTRL		0x0020
+#define SENSOR_DET_PERI		0x0024
+#define SENSOR_INT_CTRL		0x0028
+#define SENSOR_MON_PERI		0x0058
 #define SENSOR_MON_CTL		0x005c
 #define SENSOR_TEMPER0_READ	0x0060
+#define SENSOR2_CTRL		0x0120
 #define RAW_READ_RANGE_MSK	0x7fff
 
 #define TEMP_LOW		(-40000)
@@ -37,13 +48,44 @@ static int sc9830_thm_get_temp(struct thermal_zone_device *tzd, int *temp)
 	struct sc9830_thm *thm = thermal_zone_device_priv(tzd);
 	u32 raw = readl_relaxed(thm->base + SENSOR_TEMPER0_READ) & RAW_READ_RANGE_MSK;
 
-	if (raw < RAW_ADC_LOW || raw > RAW_ADC_HIGH) {
-		*temp = 35000;
-		return 0;
-	}
+	/* No sample yet, or nonsense: better no value than a made up one. */
+	if (raw < RAW_ADC_LOW || raw > RAW_ADC_HIGH)
+		return -EAGAIN;
 
 	*temp = TEMP_LOW + ((int)raw - RAW_DATA_LOW) * (TEMP_HIGH - TEMP_LOW) /
 		(RAW_DATA_HIGH - RAW_DATA_LOW);
+	return 0;
+}
+
+static void sc9830_thm_rmw(void __iomem *reg, u32 clear, u32 set)
+{
+	writel_relaxed((readl_relaxed(reg) & ~clear) | set, reg);
+}
+
+/* The order and values follow the vendor's sprd_ddie_thm.c. */
+static int sc9830_thm_start(struct sc9830_thm *thm, struct regmap *aon_apb)
+{
+	void __iomem *base = thm->base;
+	int ret;
+
+	ret = regmap_set_bits(aon_apb, REG_AON_APB_EB1, BIT_THM_EB);
+	if (ret)
+		return ret;
+	regmap_set_bits(aon_apb, REG_AON_APB_RTC_EB, BITS_THM_RTC_EB);
+	regmap_set_bits(aon_apb, REG_AON_APB_RST1, BIT_THM_SOFT_RST);
+	udelay(100);
+	regmap_clear_bits(aon_apb, REG_AON_APB_RST1, BIT_THM_SOFT_RST);
+
+	sc9830_thm_rmw(base + THM_CTRL, 0, 0x3);
+	sc9830_thm_rmw(base + THM_INT_CTRL, 0, 0x1);
+	writel_relaxed(0, base + SENSOR_INT_CTRL);
+	sc9830_thm_rmw(base + SENSOR_DET_PERI, 0, 0x4000);
+	sc9830_thm_rmw(base + SENSOR_MON_CTL, 0, 0x21);
+	sc9830_thm_rmw(base + SENSOR_MON_PERI, 0x100, 0x400);
+	sc9830_thm_rmw(base + SENSOR2_CTRL, 0, 0x30);
+	sc9830_thm_rmw(base + SENSOR_CTRL, 0x30, 0x39);	/* 0x08 loads them */
+	udelay(100);
+	sc9830_thm_rmw(base + SENSOR_CTRL, 0, 0x31);
 	return 0;
 }
 
@@ -60,6 +102,7 @@ static int sc9830_thm_probe(struct platform_device *pdev)
 {
 	struct sc9830_thm *thm;
 	struct regmap *aon_apb;
+	int ret;
 
 	thm = devm_kzalloc(&pdev->dev, sizeof(*thm), GFP_KERNEL);
 	if (!thm)
@@ -70,12 +113,11 @@ static int sc9830_thm_probe(struct platform_device *pdev)
 		return PTR_ERR(thm->base);
 
 	aon_apb = syscon_regmap_lookup_by_phandle(pdev->dev.of_node, "sprd,aon-apb");
-	if (!IS_ERR(aon_apb))
-		regmap_update_bits(aon_apb, REG_AON_APB_EB1, BIT_THM_EB, BIT_THM_EB);
-
-	writel_relaxed(0x3, thm->base + THM_CTRL);
-	writel_relaxed(0x1, thm->base + SENSOR_CTRL);
-	writel_relaxed(0x1, thm->base + SENSOR_MON_CTL);
+	if (IS_ERR(aon_apb))
+		return PTR_ERR(aon_apb);
+	ret = sc9830_thm_start(thm, aon_apb);
+	if (ret)
+		return ret;
 
 	thm->tzd = thermal_zone_device_register_with_trips("sc9830-soc",
 							   sc9830_thm_trips,

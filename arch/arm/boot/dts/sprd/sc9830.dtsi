@@ -118,15 +118,6 @@
 	gpu_opp_table: opp-table-gpu {
 		compatible = "operating-points-v2";
 
-		opp-153600000 {
-			opp-hz = /bits/ 64 <153600000>;
-		};
-		opp-256000000 {
-			opp-hz = /bits/ 64 <256000000>;
-		};
-		opp-384000000 {
-			opp-hz = /bits/ 64 <384000000>;
-		};
 		opp-512000000 {
 			opp-hz = /bits/ 64 <512000000>;
 		};

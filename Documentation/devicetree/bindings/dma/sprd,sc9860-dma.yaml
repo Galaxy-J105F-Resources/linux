@@ -19,7 +19,9 @@ maintainers:
 
 properties:
   compatible:
-    const: sprd,sc9860-dma
+    enum:
+      - sprd,sc9860-dma
+      - sprd,sc9830-dma
 
   reg:
     maxItems: 1

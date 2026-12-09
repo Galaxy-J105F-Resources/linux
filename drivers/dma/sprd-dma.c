@@ -211,6 +211,9 @@ struct sprd_dma_dev {
 	struct clk_bulk_data	clks[2];
 	int			irq;
 	u32			total_chns;
+	/* SC9830: a 32-bit bus, and only the "full" channels can count a transfer */
+	bool			bus32;
+	u32			first_chn;
 	struct sprd_dma_chn	channels[] __counted_by(total_chns);
 };
 
@@ -878,7 +881,9 @@ sprd_dma_prep_dma_memcpy(struct dma_chan *chan, dma_addr_t dest, dma_addr_t src,
 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
 	struct sprd_dma_desc *sdesc;
 	struct sprd_dma_chn_hw *hw;
+	struct sprd_dma_dev *sdev = to_sprd_dma_dev(chan);
 	enum sprd_dma_datawidth datawidth;
+	u64 align = len;
 	u32 step, temp;
 
 	sdesc = kzalloc_obj(*sdesc, GFP_NOWAIT);
@@ -896,13 +901,20 @@ sprd_dma_prep_dma_memcpy(struct dma_chan *chan, dma_addr_t dest, dma_addr_t src,
 	hw->wrap_to = (dest >> SPRD_DMA_HIGH_ADDR_OFFSET) &
 		SPRD_DMA_HIGH_ADDR_MASK;
 
-	if (IS_ALIGNED(len, 8)) {
+	/*
+	 * A 32-bit bus cannot do 8 byte transfers (the controller hangs the
+	 * system), and the width must suit the addresses, not just the length.
+	 */
+	if (sdev->bus32)
+		align |= src | dest;
+
+	if (IS_ALIGNED(align, 8) && !sdev->bus32) {
 		datawidth = SPRD_DMA_DATAWIDTH_8_BYTES;
 		step = SPRD_DMA_DWORD_STEP;
-	} else if (IS_ALIGNED(len, 4)) {
+	} else if (IS_ALIGNED(align, 4)) {
 		datawidth = SPRD_DMA_DATAWIDTH_4_BYTES;
 		step = SPRD_DMA_WORD_STEP;
-	} else if (IS_ALIGNED(len, 2)) {
+	} else if (IS_ALIGNED(align, 2)) {
 		datawidth = SPRD_DMA_DATAWIDTH_2_BYTES;
 		step = SPRD_DMA_SHORT_STEP;
 	} else {
@@ -1155,6 +1167,14 @@ static int sprd_dma_probe(struct platform_device *pdev)
 
 	dma_cap_set(DMA_MEMCPY, sdev->dma_dev.cap_mask);
 	sdev->total_chns = chn_count;
+	if (of_device_is_compatible(np, "sprd,sc9830-dma")) {
+		sdev->bus32 = true;
+		sdev->first_chn = 24;		/* 0..23 are the standard channels */
+		sdev->dma_dev.src_addr_widths = BIT(DMA_SLAVE_BUSWIDTH_1_BYTE) |
+						BIT(DMA_SLAVE_BUSWIDTH_2_BYTES) |
+						BIT(DMA_SLAVE_BUSWIDTH_4_BYTES);
+		sdev->dma_dev.dst_addr_widths = sdev->dma_dev.src_addr_widths;
+	}
 	INIT_LIST_HEAD(&sdev->dma_dev.channels);
 	INIT_LIST_HEAD(&sdev->dma_dev.global_node);
 	sdev->dma_dev.dev = &pdev->dev;
@@ -1177,6 +1197,8 @@ static int sprd_dma_probe(struct platform_device *pdev)
 		dma_chn->chn_base = sdev->glb_base + SPRD_DMA_CHN_REG_OFFSET +
 				    SPRD_DMA_CHN_REG_LENGTH * i;
 
+		if (i < sdev->first_chn)
+			continue;
 		dma_chn->vc.desc_free = sprd_dma_free_desc;
 		vchan_init(&dma_chn->vc, &sdev->dma_dev);
 	}
@@ -1244,6 +1266,7 @@ static void sprd_dma_remove(struct platform_device *pdev)
 
 static const struct of_device_id sprd_dma_match[] = {
 	{ .compatible = "sprd,sc9860-dma", },
+	{ .compatible = "sprd,sc9830-dma", },
 	{},
 };
 MODULE_DEVICE_TABLE(of, sprd_dma_match);

@@ -152,7 +152,7 @@
 		};
 
 		dma: dma-controller@20100000 {
-			compatible = "sprd,sc9860-dma";
+			compatible = "sprd,sc9830-dma";
 			reg = <0x20100000 0x4000>;
 			interrupts = <GIC_SPI 50 IRQ_TYPE_LEVEL_HIGH>;
 			#dma-cells = <1>;

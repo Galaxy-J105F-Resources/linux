@@ -5,6 +5,7 @@
 
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/jiffies.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -37,23 +38,45 @@
 #define RAW_DATA_HIGH		1030
 #define RAW_ADC_LOW		550
 #define RAW_ADC_HIGH		1200
+#define TEMP_CRITICAL		105000
+/* Several of the sensor's own sampling periods. */
+#define TEMP_CONFIRM_MS		2000
 
 struct sc9830_thm {
 	void __iomem *base;
 	struct thermal_zone_device *tzd;
+	unsigned long hot_since;	/* 0 while below critical */
 };
 
 static int sc9830_thm_get_temp(struct thermal_zone_device *tzd, int *temp)
 {
 	struct sc9830_thm *thm = thermal_zone_device_priv(tzd);
 	u32 raw = readl_relaxed(thm->base + SENSOR_TEMPER0_READ) & RAW_READ_RANGE_MSK;
+	int value;
 
 	/* No sample yet, or nonsense: better no value than a made up one. */
 	if (raw < RAW_ADC_LOW || raw > RAW_ADC_HIGH)
 		return -EAGAIN;
 
-	*temp = TEMP_LOW + ((int)raw - RAW_DATA_LOW) * (TEMP_HIGH - TEMP_LOW) /
+	value = TEMP_LOW + ((int)raw - RAW_DATA_LOW) * (TEMP_HIGH - TEMP_LOW) /
 		(RAW_DATA_HIGH - RAW_DATA_LOW);
+
+	/*
+	 * Critical powers the machine off, and this sensor is not calibrated:
+	 * one odd sample must not do that. Believe it once it has lasted; until
+	 * then there is no value, and the core asks again shortly.
+	 */
+	if (value < TEMP_CRITICAL) {
+		thm->hot_since = 0;
+	} else {
+		if (!thm->hot_since)
+			thm->hot_since = jiffies | 1;
+		if (time_before(jiffies, thm->hot_since +
+					 msecs_to_jiffies(TEMP_CONFIRM_MS)))
+			return -EAGAIN;
+	}
+
+	*temp = value;
 	return 0;
 }
 
@@ -95,7 +118,7 @@ static const struct thermal_zone_device_ops sc9830_thm_ops = {
 
 static const struct thermal_trip sc9830_thm_trips[] = {
 	{ .temperature = 85000, .hysteresis = 5000, .type = THERMAL_TRIP_HOT },
-	{ .temperature = 105000, .hysteresis = 5000, .type = THERMAL_TRIP_CRITICAL },
+	{ .temperature = TEMP_CRITICAL, .hysteresis = 5000, .type = THERMAL_TRIP_CRITICAL },
 };
 
 static int sc9830_thm_probe(struct platform_device *pdev)

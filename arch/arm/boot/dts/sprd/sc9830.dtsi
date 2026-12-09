@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/clock/sprd,sc9830-clk.h>
 
 / {
 	#address-cells = <1>;
@@ -139,8 +140,25 @@
 		};
 
 		ap_ahb: syscon@20e00000 {
-			compatible = "sprd,sc9830-ap-ahb", "syscon";
+			compatible = "sprd,sc9830-ap-ahb", "syscon", "simple-mfd";
 			reg = <0x20e00000 0x10000>;
+
+			apahb_gate: clock-controller {
+				compatible = "sprd,sc9830-apahb-gate";
+				#clock-cells = <1>;
+				clocks = <&ext_26m>;
+				clock-names = "ext-26m";
+			};
+		};
+
+		dma: dma-controller@20100000 {
+			compatible = "sprd,sc9860-dma";
+			reg = <0x20100000 0x4000>;
+			interrupts = <GIC_SPI 50 IRQ_TYPE_LEVEL_HIGH>;
+			#dma-cells = <1>;
+			dma-channels = <32>;
+			clocks = <&apahb_gate CLK_APAHB_DMA_EB>;
+			clock-names = "enable";
 		};
 
 		pmu_apb: syscon@402b0000 {

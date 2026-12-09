@@ -2,24 +2,15 @@
 /*
  * Touch panel supply of the Samsung SM-J105F: the SC2723 PMIC's VDDSIM2
  * rail at 3.3 V, reached over the SC9830 ADI bus. There is no regulator
- * driver for this PMIC; this switches just that one rail.
+ * driver for this PMIC; this switches just that one rail, through the
+ * shared locked ADI access.
  */
 #include <linux/bitfield.h>
 #include <linux/delay.h>
-#include <linux/io.h>
-#include <linux/iopoll.h>
+#include <linux/mfd/sc2723-adi.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
-
-#define ADI_PHYS		0x40030000
-#define ADI_RD_CMD		0x24
-#define ADI_RD_DATA		0x28
-#define ADI_FIFO_STS		0x2c
-#define ADI_RD_BUSY		BIT(31)
-#define ADI_RD_ADDR		GENMASK(30, 16)
-#define ADI_FIFO_EMPTY		BIT(10)
-#define ADI_FIFO_FULL		BIT(11)
 
 #define LDO_PD_CTRL		0x40038814	/* power-down bits */
 #define VDDSIM2_PD		BIT(3)
@@ -28,84 +19,27 @@
 /* 1.2 V + value * 10 mV */
 #define VDDSIM2_3V3		210
 
-/*
- * Other drivers share the ADI read port without a common lock, so a read
- * can come back with someone else's register: check the address.
- */
-static int adi_read(void __iomem *adi, u32 reg, u16 *val)
+static void sc2723_tsp_power_off(void *unused)
 {
-	int tries;
-
-	for (tries = 0; tries < 5; tries++) {
-		u32 rd;
-
-		writel(reg & 0xffff, adi + ADI_RD_CMD);
-		if (readl_poll_timeout_atomic(adi + ADI_RD_DATA, rd,
-					      !(rd & ADI_RD_BUSY), 1, 2000))
-			continue;
-		if (FIELD_GET(ADI_RD_ADDR, rd) != (reg & 0x7fff))
-			continue;
-		*val = rd;
-		return 0;
-	}
-	return -EIO;
-}
-
-/* Change the bits in @mask and make sure the register ended up as meant. */
-static int adi_update(void __iomem *adi, u32 reg, u16 mask, u16 bits)
-{
-	u16 old, want, now;
-	u32 sts;
-	int ret;
-
-	ret = adi_read(adi, reg, &old);
-	if (ret)
-		return ret;
-	want = (old & ~mask) | bits;
-	if (want == old)
-		return 0;
-	ret = readl_poll_timeout_atomic(adi + ADI_FIFO_STS, sts,
-					!(sts & ADI_FIFO_FULL), 1, 2000);
-	if (ret)
-		return ret;
-	writel(want, adi + (reg - ADI_PHYS));
-	ret = readl_poll_timeout_atomic(adi + ADI_FIFO_STS, sts,
-					sts & ADI_FIFO_EMPTY, 1, 2000);
-	if (ret)
-		return ret;
-	ret = adi_read(adi, reg, &now);
-	if (ret)
-		return ret;
-	return now == want ? 0 : -EIO;
-}
-
-static void sc2723_tsp_power_off(void *adi)
-{
-	adi_update((void __iomem *)adi, LDO_PD_CTRL, VDDSIM2_PD, VDDSIM2_PD);
+	sc2723_adi_update(LDO_PD_CTRL, VDDSIM2_PD, VDDSIM2_PD);
 }
 
 static int sc2723_tsp_power_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	void __iomem *adi;
 	int ret;
 
-	adi = devm_ioremap(dev, ADI_PHYS, 0x10000);
-	if (!adi)
-		return -ENOMEM;
-
 	/* Voltage first, while the rail may still be off. */
-	ret = adi_update(adi, LDO_SIM_VOL, VDDSIM2_VOL,
-			 FIELD_PREP(VDDSIM2_VOL, VDDSIM2_3V3));
+	ret = sc2723_adi_update(LDO_SIM_VOL, VDDSIM2_VOL,
+				FIELD_PREP(VDDSIM2_VOL, VDDSIM2_3V3));
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot set the voltage\n");
-	ret = adi_update(adi, LDO_PD_CTRL, VDDSIM2_PD, 0);
+	ret = sc2723_adi_update(LDO_PD_CTRL, VDDSIM2_PD, 0);
 	if (ret) {
-		sc2723_tsp_power_off((void __force *)adi);
+		sc2723_tsp_power_off(NULL);
 		return dev_err_probe(dev, ret, "cannot switch the rail on\n");
 	}
-	ret = devm_add_action_or_reset(dev, sc2723_tsp_power_off,
-				       (void __force *)adi);
+	ret = devm_add_action_or_reset(dev, sc2723_tsp_power_off, NULL);
 	if (ret)
 		return ret;
 	msleep(200);		/* the touch controller boots */

@@ -568,9 +568,17 @@ config MCHP_LAN966X_PCI
 	    - lan966x-miim (MDIO_MSCC_MIIM)
 	    - lan966x-switch (LAN966X_SWITCH)
 
+config SC2723_ADI
+	tristate "SC2723 PMIC access over the SC9830 ADI bus"
+	depends on ARCH_SPRD || COMPILE_TEST
+	help
+	  One locked way to read and change the registers of the SC2723
+	  PMIC. Selected by the drivers that need it.
+
 config SC2723_TSP_POWER
 	tristate "SM-J105F touch panel supply"
 	depends on (ARCH_SPRD || COMPILE_TEST) && OF
+	select SC2723_ADI
 	help
 	  Switches on the PMIC rail that feeds the touch panel of the
 	  Samsung SM-J105F.

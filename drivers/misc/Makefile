@@ -73,4 +73,5 @@ obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_INTEL_SSEI)	+= issei/
 obj-$(CONFIG_TC9564_PCI)	+= tc9564-pci.o
 obj-$(CONFIG_SPRD_MARLIN)	+= sprd-marlin/
+obj-$(CONFIG_SC2723_ADI)	+= sc2723-adi.o
 obj-$(CONFIG_SC2723_TSP_POWER)	+= sc2723-tsp-power.o

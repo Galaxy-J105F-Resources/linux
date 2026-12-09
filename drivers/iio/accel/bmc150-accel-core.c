@@ -238,6 +238,14 @@ static int bmc150_accel_set_mode(struct bmc150_accel_data *data,
 		return ret;
 	}
 
+	/*
+	 * Coming out of suspend the chip needs the bus left alone for a while:
+	 * a write that follows at once cancels the wake up, and the data
+	 * registers then keep returning the last sample. The data sheets ask
+	 * for 450 us.
+	 */
+	usleep_range(450, 600);
+
 	return 0;
 }
 

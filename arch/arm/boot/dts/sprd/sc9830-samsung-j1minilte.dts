@@ -150,4 +150,13 @@
 		compatible = "sm,sm5701-charger";
 		reg = <0x49>;
 	};
+
+	accelerometer@18 {
+		compatible = "bosch,bma255";
+		reg = <0x18>;
+		/* polled: nothing here needs the interrupt on GPIO 135 */
+		mount-matrix = "1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "-1";
+	};
 };

@@ -17,6 +17,7 @@
 #include <linux/mmc/sdio.h>
 #include <linux/mmc/sdio_func.h>
 #include <linux/module.h>
+#include <linux/mfd/sc2723-adi.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_platform.h>
@@ -26,16 +27,6 @@
 
 #include "../../mmc/host/sdhci.h"
 #include "marlin_sdio.h"
-
-/* SC9830 ADI registers */
-#define SC9830_ADI_PHYS		0x40030000
-#define SC9830_ADI_SIZE		0x9000
-#define REG_ADI_RD_CMD		0x0024
-#define REG_ADI_RD_DATA		0x0028
-#define REG_ADI_FIFO_STS	0x002c
-#define BIT_RD_CMD_BUSY		BIT(31)
-#define BIT_FIFO_FULL		BIT(11)
-#define BIT_FIFO_EMPTY		BIT(10)
 
 #define ANA_LDO_PD_CTRL_PHYS	0x40038814
 #define BIT_VDDCON_PD		BIT(13)	/* 0x2000: 1.6V Marlin core */
@@ -90,7 +81,6 @@ struct marlin_dev {
 	struct gpio_desc *gpio_wake_ack;
 	struct gpio_desc *gpio_data_irq;
 	struct gpio_desc *gpio_io_ready;
-	void __iomem *adi_base;
 	void __iomem *aon_base;
 	void __iomem *uart0_base;
 
@@ -113,46 +103,6 @@ struct marlin_dev {
 };
 
 static struct marlin_dev *g_marlin;
-
-/* ---- SC9830 ADI helpers ---- */
-
-static int sc9830_adi_read(struct marlin_dev *m, u32 paddr, u16 *out)
-{
-	int cnt = 2000;
-	u32 val;
-
-	writel_relaxed(paddr, m->adi_base + REG_ADI_RD_CMD);
-	do {
-		val = readl_relaxed(m->adi_base + REG_ADI_RD_DATA);
-		if (!(val & BIT_RD_CMD_BUSY)) {
-			*out = val & 0xffff;
-			return 0;
-		}
-		udelay(1);
-	} while (--cnt > 0);
-
-	return -ETIMEDOUT;
-}
-
-static int sc9830_adi_write(struct marlin_dev *m, u32 paddr, u16 val)
-{
-	int cnt = 2000;
-
-	while ((readl_relaxed(m->adi_base + REG_ADI_FIFO_STS) & BIT_FIFO_FULL) &&
-	       --cnt > 0)
-		udelay(1);
-	if (cnt <= 0)
-		return -ETIMEDOUT;
-
-	writel_relaxed(val, m->adi_base + (paddr - SC9830_ADI_PHYS));
-
-	cnt = 2000;
-	while (!(readl_relaxed(m->adi_base + REG_ADI_FIFO_STS) & BIT_FIFO_EMPTY) &&
-	       --cnt > 0)
-		udelay(1);
-
-	return cnt > 0 ? 0 : -ETIMEDOUT;
-}
 
 /* ---- CRC16-XMODEM & HDLC framing ---- */
 
@@ -427,23 +377,15 @@ EXPORT_SYMBOL_GPL(marlin_get_data_irq_val);
 
 void marlin_pa_enable(bool enable)
 {
-	u16 pd = 0;
-
 	if (!g_marlin)
 		return;
-	if (!sc9830_adi_read(g_marlin, ANA_LDO_PD_CTRL_PHYS, &pd)) {
-		if (enable)
-			pd &= ~BIT_VDDWIFIPA_PD;
-		else
-			pd |= BIT_VDDWIFIPA_PD;
-		sc9830_adi_write(g_marlin, ANA_LDO_PD_CTRL_PHYS, pd);
-	}
+	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS, BIT_VDDWIFIPA_PD,
+			  enable ? 0 : BIT_VDDWIFIPA_PD);
 }
 EXPORT_SYMBOL_GPL(marlin_pa_enable);
 
 static int marlin_power_on(struct marlin_dev *m)
 {
-	u16 pd = 0;
 	u32 aux0, eb1;
 	int ret;
 
@@ -451,11 +393,7 @@ static int marlin_power_on(struct marlin_dev *m)
 	gpiod_set_value_cansleep(m->gpio_wake_out, 0);
 	msleep(2);
 
-	ret = sc9830_adi_read(m, ANA_LDO_PD_CTRL_PHYS, &pd);
-	if (ret)
-		return ret;
-	pd &= ~(BIT_VDDCON_PD | BIT_VDDWIFIPA_PD);
-	ret = sc9830_adi_write(m, ANA_LDO_PD_CTRL_PHYS, pd);
+	ret = sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS, BIT_VDDCON_PD | BIT_VDDWIFIPA_PD, 0);
 	if (ret)
 		return ret;
 
@@ -475,13 +413,9 @@ static int marlin_power_on(struct marlin_dev *m)
 
 static void marlin_power_off(struct marlin_dev *m)
 {
-	u16 pd = 0;
-
 	gpiod_set_value_cansleep(m->gpio_reset, 0);
-	if (!sc9830_adi_read(m, ANA_LDO_PD_CTRL_PHYS, &pd)) {
-		pd |= BIT_VDDCON_PD | BIT_VDDWIFIPA_PD;
-		sc9830_adi_write(m, ANA_LDO_PD_CTRL_PHYS, pd);
-	}
+	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS, BIT_VDDCON_PD | BIT_VDDWIFIPA_PD,
+			  BIT_VDDCON_PD | BIT_VDDWIFIPA_PD);
 }
 
 /* ---- Exported SDIO transport API (matches stock sdiodev) ---- */
@@ -1168,10 +1102,9 @@ static int marlin_plat_probe(struct platform_device *pdev)
 	if (IS_ERR(m->gpio_io_ready))
 		return PTR_ERR(m->gpio_io_ready);
 
-	m->adi_base = devm_ioremap(&pdev->dev, SC9830_ADI_PHYS, SC9830_ADI_SIZE);
 	m->aon_base = devm_ioremap(&pdev->dev, SC9830_AON_APB_PHYS, SC9830_AON_APB_SIZE);
 	m->uart0_base = devm_ioremap(&pdev->dev, SC9830_UART0_PHYS, SC9830_UART0_SIZE);
-	if (!m->adi_base || !m->aon_base || !m->uart0_base)
+	if (!m->aon_base || !m->uart0_base)
 		return -ENOMEM;
 
 	m->data_irq = gpiod_to_irq(m->gpio_data_irq);

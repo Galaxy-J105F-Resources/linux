@@ -2,6 +2,7 @@
 config SPRD_MARLIN
 	tristate "Spreadtrum Marlin SC2331 connectivity power, FW loader, and SDIO transport"
 	depends on MMC && GPIOLIB && FW_LOADER
+	select SC2723_ADI
 	help
 	  Power control, UART0 FDL1 loader, SDIO firmware/calibration loader,
 	  and SDIO channel transport for Spreadtrum Marlin SC2331 Wi-Fi SoC

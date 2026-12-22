@@ -11,6 +11,9 @@
 /* Read @reg into @val. 0 or -errno. */
 int sc2723_adi_read(u32 reg, u16 *val);
 
+/* Store @val, for registers that do not read back what was written. */
+int sc2723_adi_write(u32 reg, u16 val);
+
 /* Change the bits in @mask to @bits, and check the register took them. */
 int sc2723_adi_update(u32 reg, u16 mask, u16 bits);
 

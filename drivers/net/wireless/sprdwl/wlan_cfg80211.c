@@ -1337,9 +1337,10 @@ static int wlan_cfg80211_disconnect(struct wiphy *wiphy,
 
 static int wlan_cfg80211_add_key(struct wiphy *wiphy,
 				     struct wireless_dev *wdev, int link_id, u8 idx,
-				     bool pairwise, const u8 *mac_addr,
+				     enum nl80211_key_type type, const u8 *mac_addr,
 				     struct key_params *params)
 {
+	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
 	struct net_device *netdev = wdev->netdev;
 	wlan_vif_t      *vif;
 	unsigned char        vif_id;
@@ -1368,9 +1369,10 @@ static int wlan_cfg80211_add_key(struct wiphy *wiphy,
 
 static int wlan_cfg80211_del_key(struct wiphy *wiphy,
                                      struct wireless_dev *wdev, int link_id,
-                                     unsigned char key_index, bool pairwise,
+                                     unsigned char key_index, enum nl80211_key_type type,
                                      const unsigned char *mac_addr)
 {
+	bool pairwise = type == NL80211_KEYTYPE_PAIRWISE;
 	struct net_device *ndev = wdev->netdev;
 	wlan_vif_t      *vif;
 	unsigned char        vif_id;

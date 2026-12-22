@@ -81,6 +81,8 @@
 struct sdhci_sprd_host {
 	u32 version;
 	u16 transfer_mode;
+	bool has_line_delays;
+	u32 line_delays[3];	/* write, read rising edge, read falling edge */
 	struct clk *clk_sdio;
 	struct clk *clk_enable;
 	struct clk *clk_2x_enable;
@@ -448,6 +450,7 @@ static void sdhci_sprd_set_power(struct sdhci_host *host, unsigned char mode,
 }
 
 static void sdhci_sc9830_set_clock(struct sdhci_host *host, unsigned int clock);
+static void sdhci_sc9830_reset(struct sdhci_host *host, u8 mask);
 
 static const struct sdhci_ops sdhci_sprd_ops = {
 	.read_l = sdhci_sprd_readl,
@@ -459,7 +462,7 @@ static const struct sdhci_ops sdhci_sprd_ops = {
 	.get_max_clock = sdhci_sprd_get_max_clock,
 	.get_min_clock = sdhci_sprd_get_min_clock,
 	.set_bus_width = sdhci_set_bus_width,
-	.reset = sdhci_reset,
+	.reset = sdhci_sc9830_reset,
 	.set_uhs_signaling = sdhci_sprd_set_uhs_signaling,
 	.hw_reset = sdhci_sprd_hw_reset,
 	.get_max_timeout_count = sdhci_sprd_get_max_timeout_count,
@@ -731,8 +734,26 @@ static void sdhci_sprd_phy_param_parse(struct sdhci_sprd_host *sprd_host,
 
 static int sc9830_dma_mode = 1; /* 0=PIO, 1=SDMA, 2=ADMA2 */
 module_param(sc9830_dma_mode, int, 0644);
-static int sc9830_max_clk = 12000000;
+/* The device tree sets the bus speed; this can only lower it, for a bad board. */
+static int sc9830_max_clk;
 module_param(sc9830_max_clk, int, 0644);
+MODULE_PARM_DESC(sc9830_max_clk, "upper limit for the bus clock in Hz (0: none)");
+
+#define SC9830_REG_WRITE_DELAY	0x80	/* followed by the two read delays */
+
+/* A full reset clears the delays. */
+static void sdhci_sc9830_reset(struct sdhci_host *host, u8 mask)
+{
+	struct sdhci_sprd_host *sprd_host = TO_SPRD_HOST(host);
+	int i;
+
+	sdhci_reset(host, mask);
+	if (!(mask & SDHCI_RESET_ALL) || !sprd_host->has_line_delays)
+		return;
+	for (i = 0; i < ARRAY_SIZE(sprd_host->line_delays); i++)
+		writel_relaxed(sprd_host->line_delays[i],
+			       host->ioaddr + SC9830_REG_WRITE_DELAY + 4 * i);
+}
 
 static void sdhci_sc9830_set_clock(struct sdhci_host *host, unsigned int clock)
 {
@@ -889,6 +910,10 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 
 	sprd_host = TO_SPRD_HOST(host);
 	sdhci_sprd_phy_param_parse(sprd_host, pdev->dev.of_node);
+	sprd_host->has_line_delays =
+		!device_property_read_u32_array(&pdev->dev, "sprd,line-delays",
+						sprd_host->line_delays,
+						ARRAY_SIZE(sprd_host->line_delays));
 
 	sprd_host->pinctrl = devm_pinctrl_get(&pdev->dev);
 	if (!IS_ERR(sprd_host->pinctrl)) {
@@ -947,9 +972,6 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 	sdhci_read_caps(host);
 	host->caps1 &= ~(SDHCI_SUPPORT_SDR50 | SDHCI_SUPPORT_SDR104 |
 			 SDHCI_SUPPORT_DDR50);
-	writel_relaxed(0x03, host->ioaddr + 0x80);
-	writel_relaxed(0x05, host->ioaddr + 0x84);
-	writel_relaxed(0x05, host->ioaddr + 0x88);
 
 	ret = mmc_regulator_get_supply(host->mmc);
 	if (ret)

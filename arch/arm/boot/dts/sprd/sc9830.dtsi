@@ -207,7 +207,9 @@
 			interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk_emmc>, <&ext_26m>;
 			clock-names = "sdio", "enable";
-			max-frequency = <26000000>;
+			max-frequency = <48000000>;
+			/* write, read rising, read falling: reads checked at 48 MHz */
+			sprd,line-delays = <0x03 0x05 0x05>;
 			bus-width = <8>;
 			non-removable;
 			no-sd;
@@ -220,7 +222,9 @@
 			interrupts = <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk_sdio1>, <&ext_26m>;
 			clock-names = "sdio", "enable";
-			max-frequency = <25000000>;
+			/* 48 MHz works, but Wi-Fi is about 15 % slower than at 24 MHz */
+			max-frequency = <24000000>;
+			sprd,line-delays = <0x03 0x05 0x05>;
 			bus-width = <4>;
 			non-removable;
 			no-1-8-v;

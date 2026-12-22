@@ -14,6 +14,7 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/mfd/sc2723-adi.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -48,15 +49,6 @@ module_param(hi544_dphy75, uint, 0644);
 #define HI544_CROP_Y			492
 #define HI544_BYTESPERLINE		(HI544_WIDTH * 2)
 #define HI544_SIZEIMAGE			(HI544_BYTESPERLINE * HI544_HEIGHT)
-
-#define SC9830_ADI_PHYS			0x40030000
-#define SC9830_ADI_SIZE			0x10000
-#define REG_ADI_RD_CMD			0x24
-#define REG_ADI_RD_DATA			0x28
-#define REG_ADI_FIFO_STS		0x2c
-#define BIT_ADI_RD_BUSY			BIT(31)
-#define BIT_ADI_FIFO_EMPTY		BIT(10)
-#define BIT_ADI_FIFO_FULL		BIT(11)
 
 #define ANA_LDO_PD_CTRL_PHYS		0x40038814
 #define BIT_VDDCAMA_PD			BIT(4)
@@ -184,7 +176,6 @@ struct sc9830_cam_hw {
 	struct device *dev;
 	void __iomem *dcam_base;
 	void __iomem *csi2_base;
-	void __iomem *adi_base;
 	void __iomem *pmu_base;
 	void __iomem *aon_base;
 	void __iomem *mm_ahb;
@@ -205,44 +196,6 @@ struct sc9830_cam_hw {
 	struct sc9830_cam_dev front;
 	struct sc9830_cam_dev rear;
 };
-
-/* ---- ADI PMIC helpers ---- */
-
-static int sc9830_adi_read(struct sc9830_cam_hw *hw, u32 paddr, u16 *val)
-{
-	int timeout = 2000;
-	u32 rd;
-
-	writel_relaxed(paddr, hw->adi_base + REG_ADI_RD_CMD);
-	do {
-		rd = readl_relaxed(hw->adi_base + REG_ADI_RD_DATA);
-		if (!(rd & BIT_ADI_RD_BUSY)) {
-			*val = rd & 0xffff;
-			return 0;
-		}
-		udelay(1);
-	} while (--timeout > 0);
-	return -ETIMEDOUT;
-}
-
-static int sc9830_adi_write(struct sc9830_cam_hw *hw, u32 paddr, u16 val)
-{
-	int timeout = 2000;
-
-	while (readl_relaxed(hw->adi_base + REG_ADI_FIFO_STS) & BIT_ADI_FIFO_FULL) {
-		if (--timeout <= 0)
-			return -ETIMEDOUT;
-		udelay(1);
-	}
-	writel_relaxed(val, hw->adi_base + (paddr - SC9830_ADI_PHYS));
-	timeout = 2000;
-	while (!(readl_relaxed(hw->adi_base + REG_ADI_FIFO_STS) & BIT_ADI_FIFO_EMPTY)) {
-		if (--timeout <= 0)
-			break;
-		udelay(1);
-	}
-	return 0;
-}
 
 /* ---- I2C sensor helpers ---- */
 
@@ -432,24 +385,18 @@ static void sc9830_csi2_stop(struct sc9830_cam_hw *hw, enum sc9830_sensor_id id)
 
 static void sc9830_sr030_power_on(struct sc9830_cam_hw *hw)
 {
-	u16 reg = 0;
-
 	gpiod_set_value_cansleep(hw->main_pwdn, 0);
 	gpiod_set_value_cansleep(hw->main_rst, 0);
 	gpiod_set_value_cansleep(hw->sub_pwdn, 0);
 	gpiod_set_value_cansleep(hw->sub_rst, 0);
 	msleep(1);
 
-	if (!sc9830_adi_read(hw, ANA_LDO_VDDCAMMOT_VOL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_VDDCAMMOT_VOL_PHYS, (reg & ~0xff) | 60);
-	if (!sc9830_adi_read(hw, ANA_LDO_PD_CTRL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_PD_CTRL_PHYS, reg & ~BIT_VDDCAMMOT_PD);
+	sc2723_adi_update(ANA_LDO_VDDCAMMOT_VOL_PHYS, 0xff, 60);
+	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS, BIT_VDDCAMMOT_PD, 0);
 	msleep(2);
 
-	if (!sc9830_adi_read(hw, ANA_LDO_VDDCAMA_VOL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_VDDCAMA_VOL_PHYS, (reg & ~0xff) | 160);
-	if (!sc9830_adi_read(hw, ANA_LDO_PD_CTRL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_PD_CTRL_PHYS, reg & ~BIT_VDDCAMA_PD);
+	sc2723_adi_update(ANA_LDO_VDDCAMA_VOL_PHYS, 0xff, 160);
+	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS, BIT_VDDCAMA_PD, 0);
 	msleep(3);
 
 	writel_relaxed(0x00000101, hw->mm_clk + REG_MM_CLK_SENSOR);
@@ -465,17 +412,15 @@ static void sc9830_sr030_power_on(struct sc9830_cam_hw *hw)
 
 static void sc9830_sr030_power_off(struct sc9830_cam_hw *hw)
 {
-	u16 reg = 0;
-
 	gpiod_set_value_cansleep(hw->sub_rst, 0);
 	msleep(1);
 	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) & ~BIT_MM_CKG_SENSOR_EB,
 		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
 	gpiod_set_value_cansleep(hw->sub_pwdn, 0);
 	msleep(2);
-	if (!sc9830_adi_read(hw, ANA_LDO_PD_CTRL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_PD_CTRL_PHYS,
-				 reg | BIT_VDDCAMA_PD | BIT_VDDCAMMOT_PD);
+	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS,
+			  BIT_VDDCAMA_PD | BIT_VDDCAMMOT_PD,
+			  BIT_VDDCAMA_PD | BIT_VDDCAMMOT_PD);
 }
 
 static int sc9830_sr030_init_regs(struct sc9830_cam_hw *hw)
@@ -506,8 +451,6 @@ static int sc9830_sr030_init_regs(struct sc9830_cam_hw *hw)
 
 static void sc9830_hi544_power_on(struct sc9830_cam_hw *hw)
 {
-	u16 reg = 0;
-
 	gpiod_set_value_cansleep(hw->main_pwdn, 0);
 	gpiod_set_value_cansleep(hw->main_rst, 0);
 	gpiod_set_value_cansleep(hw->sub_pwdn, 0);
@@ -515,15 +458,12 @@ static void sc9830_hi544_power_on(struct sc9830_cam_hw *hw)
 	msleep(2);
 
 	/* VDDCAMMOT 1.8V (IOVDD), VDDCAMA 2.8V (AVDD), VDDCAMD 1.2V (DVDD) */
-	if (!sc9830_adi_read(hw, ANA_LDO_VDDCAMMOT_VOL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_VDDCAMMOT_VOL_PHYS, (reg & ~0xff) | 60);
-	if (!sc9830_adi_read(hw, ANA_LDO_VDDCAMA_VOL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_VDDCAMA_VOL_PHYS, (reg & ~0xff) | 160);
-	if (!sc9830_adi_read(hw, ANA_LDO_VDDCAMD_IO_VOL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_VDDCAMD_IO_VOL_PHYS, (reg & ~0x7f) | 8);
-	if (!sc9830_adi_read(hw, ANA_LDO_PD_CTRL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_PD_CTRL_PHYS,
-				 reg & ~(BIT_VDDCAMMOT_PD | BIT_VDDCAMA_PD | BIT_VDDCAMD_PD));
+	sc2723_adi_update(ANA_LDO_VDDCAMMOT_VOL_PHYS, 0xff, 60);
+	sc2723_adi_update(ANA_LDO_VDDCAMA_VOL_PHYS, 0xff, 160);
+	sc2723_adi_update(ANA_LDO_VDDCAMD_IO_VOL_PHYS, 0x7f, 8);
+	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS,
+			  BIT_VDDCAMMOT_PD | BIT_VDDCAMA_PD | BIT_VDDCAMD_PD,
+			  0);
 	msleep(5);
 
 	writel_relaxed(0x00000101, hw->mm_clk + REG_MM_CLK_SENSOR);
@@ -539,8 +479,6 @@ static void sc9830_hi544_power_on(struct sc9830_cam_hw *hw)
 
 static void sc9830_hi544_power_off(struct sc9830_cam_hw *hw)
 {
-	u16 reg = 0;
-
 	hi544_write16(hw, 0x0118, 0x0000);
 	msleep(10);
 	gpiod_set_value_cansleep(hw->main_rst, 0);
@@ -549,9 +487,9 @@ static void sc9830_hi544_power_off(struct sc9830_cam_hw *hw)
 		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
 	gpiod_set_value_cansleep(hw->main_pwdn, 0);
 	msleep(2);
-	if (!sc9830_adi_read(hw, ANA_LDO_PD_CTRL_PHYS, &reg))
-		sc9830_adi_write(hw, ANA_LDO_PD_CTRL_PHYS,
-				 reg | BIT_VDDCAMA_PD | BIT_VDDCAMD_PD | BIT_VDDCAMMOT_PD);
+	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS,
+			  BIT_VDDCAMA_PD | BIT_VDDCAMD_PD | BIT_VDDCAMMOT_PD,
+			  BIT_VDDCAMA_PD | BIT_VDDCAMD_PD | BIT_VDDCAMMOT_PD);
 }
 
 static int sc9830_hi544_init_regs(struct sc9830_cam_hw *hw)
@@ -1105,12 +1043,11 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 	if (hw->irq < 0)
 		return hw->irq;
 
-	hw->adi_base = devm_ioremap(&pdev->dev, SC9830_ADI_PHYS, SC9830_ADI_SIZE);
 	hw->pmu_base = devm_ioremap(&pdev->dev, PMU_APB_PHYS, 0x200);
 	hw->aon_base = devm_ioremap(&pdev->dev, AON_APB_PHYS, 0x100);
 	hw->mm_ahb   = devm_ioremap(&pdev->dev, MM_AHB_PHYS, 0x100);
 	hw->mm_clk   = devm_ioremap(&pdev->dev, MM_CLK_PHYS, 0x100);
-	if (!hw->adi_base || !hw->pmu_base || !hw->aon_base ||
+	if (!hw->pmu_base || !hw->aon_base ||
 	    !hw->mm_ahb || !hw->mm_clk)
 		return -ENOMEM;
 

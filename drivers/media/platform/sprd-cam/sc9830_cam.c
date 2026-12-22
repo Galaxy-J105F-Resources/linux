@@ -135,6 +135,14 @@ module_param(hi544_dphy75, uint, 0644);
 #define DCAM_IRQ_PATH0_OV		BIT(10)
 #define DCAM_IRQ_MIPI_OV		BIT(18)
 
+/*
+ * The rear camera's DCAM writes about 107 KB past the end of every 1280x960 frame
+ * (measured with a guard region: roughly 42 extra lines). Buffers that are exactly
+ * one frame long let that spill into the next allocation, which was cached file
+ * pages or another buffer. Every buffer therefore carries room for the overrun.
+ */
+#define SC9830_DMA_SLACK		(512 * 1024)
+
 enum sc9830_sensor_id {
 	SENSOR_FRONT_SR030 = 0,
 	SENSOR_REAR_HI544  = 1,
@@ -614,6 +622,15 @@ static irqreturn_t sc9830_dcam_isr(int irq, void *priv)
 	return IRQ_HANDLED;
 }
 
+static void sc9830_dcam_reset(struct sc9830_cam_hw *hw)
+{
+	u32 rst = readl_relaxed(hw->mm_ahb + REG_MM_AHB_RST);
+
+	writel_relaxed(rst | BIT_MM_DCAM_RST, hw->mm_ahb + REG_MM_AHB_RST);
+	udelay(5);
+	writel_relaxed(rst & ~BIT_MM_DCAM_RST, hw->mm_ahb + REG_MM_AHB_RST);
+}
+
 static void sc9830_dcam_start(struct sc9830_cam_dev *cam)
 {
 	struct sc9830_cam_hw *hw = cam->hw;
@@ -691,14 +708,24 @@ static void sc9830_dcam_stop(struct sc9830_cam_hw *hw)
 {
 	unsigned long flags;
 
-	writel_relaxed(0, hw->dcam_base + DCAM_INT_MASK);
-	writel_relaxed(0, hw->dcam_base + DCAM_CONTROL);
-	writel_relaxed(0, hw->dcam_base + DCAM_CFG);
-	writel_relaxed(0xffffffff, hw->dcam_base + DCAM_INT_CLR);
-
+	/* The interrupt handler must not hand out buffers any more. */
 	spin_lock_irqsave(&hw->irqlock, flags);
 	hw->active = NULL;
 	spin_unlock_irqrestore(&hw->irqlock, flags);
+
+	writel_relaxed(0, hw->dcam_base + DCAM_INT_MASK);
+	writel_relaxed(0, hw->dcam_base + DCAM_CONTROL);
+	writel_relaxed(0, hw->dcam_base + DCAM_CFG);
+	synchronize_irq(hw->irq);
+
+	/*
+	 * The registers above are only the shadow copy; the running configuration,
+	 * with the address of the last buffer, stays active until the next frame
+	 * boundary or a reset. The buffers are freed right after this returns, so
+	 * reset the block now: after this nothing can write to memory.
+	 */
+	sc9830_dcam_reset(hw);
+	writel_relaxed(0xffffffff, hw->dcam_base + DCAM_INT_CLR);
 }
 
 /* ---- vb2 queue ops ---- */
@@ -727,9 +754,9 @@ static int sc9830_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
 	struct sc9830_cam_dev *cam = vb2_get_drv_priv(vq);
 
 	if (*nplanes)
-		return sizes[0] < cam->sizeimage ? -EINVAL : 0;
+		return sizes[0] < cam->sizeimage + SC9830_DMA_SLACK ? -EINVAL : 0;
 	*nplanes = 1;
-	sizes[0] = cam->sizeimage;
+	sizes[0] = cam->sizeimage + SC9830_DMA_SLACK;
 	return 0;
 }
 
@@ -757,7 +784,7 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 		return -EBUSY;
 	}
 
-	cam->dummy_vaddr = dma_alloc_coherent(hw->dev, cam->sizeimage,
+	cam->dummy_vaddr = dma_alloc_coherent(hw->dev, cam->sizeimage + SC9830_DMA_SLACK,
 					      &cam->dummy_dma, GFP_KERNEL);
 	if (!cam->dummy_vaddr) {
 		mutex_unlock(&hw->stream_lock);
@@ -768,6 +795,11 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 	ret = sc9830_mm_power_on(hw);
 	if (ret)
 		goto err_free_dummy;
+	/* Whatever the last user left in the DCAM must not run when frames arrive. */
+	sc9830_dcam_reset(hw);
+	writel_relaxed(0, hw->dcam_base + DCAM_CONTROL);
+	writel_relaxed(0, hw->dcam_base + DCAM_CFG);
+	writel_relaxed(0xffffffff, hw->dcam_base + DCAM_INT_CLR);
 
 	if (cam->id == SENSOR_FRONT_SR030)
 		sc9830_sr030_power_on(hw);
@@ -808,7 +840,7 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 	return 0;
 
 err_free_dummy:
-	dma_free_coherent(hw->dev, cam->sizeimage, cam->dummy_vaddr, cam->dummy_dma);
+	dma_free_coherent(hw->dev, cam->sizeimage + SC9830_DMA_SLACK, cam->dummy_vaddr, cam->dummy_dma);
 	cam->dummy_vaddr = NULL;
 	mutex_unlock(&hw->stream_lock);
 	sc9830_return_buffers(cam, VB2_BUF_STATE_QUEUED);
@@ -834,7 +866,7 @@ static void sc9830_stop_streaming(struct vb2_queue *vq)
 		sc9830_hi544_power_off(hw);
 
 	if (cam->dummy_vaddr) {
-		dma_free_coherent(hw->dev, cam->sizeimage, cam->dummy_vaddr, cam->dummy_dma);
+		dma_free_coherent(hw->dev, cam->sizeimage + SC9830_DMA_SLACK, cam->dummy_vaddr, cam->dummy_dma);
 		cam->dummy_vaddr = NULL;
 	}
 	mutex_unlock(&hw->stream_lock);

@@ -89,6 +89,19 @@
 		compatible = "sprd,sc2723-rtc-sc9830";
 	};
 
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "J105F";
+
+		simple-audio-card,cpu {
+			sound-dai = <&vbc>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&audio_codec>;
+		};
+	};
+
 	sprd-cam {
 		compatible = "sprd,sc9830-cam";
 		reg = <0x60800000 0x100000>, <0x60c00000 0x100000>;
@@ -126,6 +139,10 @@
 	status = "okay";
 };
 
+&audio_codec {
+	status = "okay";
+};
+
 &dispc {
 	status = "okay";
 	sprd,boot-framebuffer = <&fb_reserved>;
@@ -160,4 +177,8 @@
 			       "0", "1", "0",
 			       "0", "0", "-1";
 	};
+};
+
+&vbc {
+	status = "okay";
 };

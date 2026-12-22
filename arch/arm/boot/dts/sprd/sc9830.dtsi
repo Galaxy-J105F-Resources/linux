@@ -161,6 +161,24 @@
 			clock-names = "enable";
 		};
 
+		audio_codec: audio-codec@40000000 {
+			compatible = "sprd,sc9830-codec";
+			reg = <0x40000000 0x2000>;
+			sprd,aon-apb = <&aon_apb>;
+			#sound-dai-cells = <0>;
+			status = "disabled";
+		};
+
+		vbc: audio-buffer@40020000 {
+			compatible = "sprd,sc9830-vbc";
+			reg = <0x40020000 0x3000>;
+			sprd,aon-apb = <&aon_apb>;
+			dmas = <&dma 29>, <&dma 30>;
+			dma-names = "left", "right";
+			#sound-dai-cells = <0>;
+			status = "disabled";
+		};
+
 		pmu_apb: syscon@402b0000 {
 			compatible = "sprd,sc9830-pmu-apb", "syscon";
 			reg = <0x402b0000 0x10000>;

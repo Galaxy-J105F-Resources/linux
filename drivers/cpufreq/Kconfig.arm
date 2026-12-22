@@ -277,5 +277,6 @@ config ARM_PXA2xx_CPUFREQ
 config ARM_SC9830_CPUFREQ
 	tristate "Spreadtrum SC9830 Cortex-A7 CPUFreq driver"
 	depends on ARCH_SPRD || COMPILE_TEST
+	select SC2723_ADI
 	help
 	  This adds CPU frequency scaling support for Spreadtrum SC9830/SCX35L SoCs.

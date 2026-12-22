@@ -9,6 +9,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/math64.h>
+#include <linux/mfd/sc2723-adi.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
@@ -28,15 +29,6 @@
 #define REG_AON_MPLL_CFG1	0x44
 #define REG_AON_MPLL_CFG2	0x48
 #define BIT_PLL_SDM_EN		BIT(24)
-
-#define SC9830_ADI_PHYS		0x40030000
-#define SC9830_ADI_SIZE		0x10000
-#define REG_ADI_RD_CMD		0x24
-#define REG_ADI_RD_DATA		0x28
-#define REG_ADI_FIFO_STS	0x2c
-#define BIT_ADI_RD_BUSY		BIT(31)
-#define BIT_ADI_FIFO_EMPTY	BIT(10)
-#define BIT_ADI_FIFO_FULL	BIT(11)
 
 #define ANA_REG_GLB_PWR_SEL	0x400388c0
 #define BIT_PWR_SEL_DCDC_ARM	BIT(2)
@@ -60,7 +52,6 @@ struct sc9830_opp {
 struct sc9830_cpufreq {
 	void __iomem *ckg_base;
 	void __iomem *aon_base;
-	void __iomem *adi_base;
 	struct mutex lock;
 	u32 mpll_khz;
 	u32 cur_uv;
@@ -72,74 +63,36 @@ static struct sc9830_cpufreq *g_cf;
 static unsigned int cur_vddarm_uv;
 module_param(cur_vddarm_uv, uint, 0444);
 
-static int sc9830_adi_read(struct sc9830_cpufreq *cf, u32 paddr, u16 *val)
-{
-	int timeout = 2000;
-	u32 rd;
-
-	writel_relaxed(paddr & 0xffff, cf->adi_base + REG_ADI_RD_CMD);
-	do {
-		rd = readl_relaxed(cf->adi_base + REG_ADI_RD_DATA);
-		if (!(rd & BIT_ADI_RD_BUSY)) {
-			*val = rd & 0xffff;
-			return 0;
-		}
-		udelay(1);
-	} while (--timeout > 0);
-	return -ETIMEDOUT;
-}
-
-static int sc9830_adi_write(struct sc9830_cpufreq *cf, u32 paddr, u16 val)
-{
-	int timeout = 2000;
-
-	while (readl_relaxed(cf->adi_base + REG_ADI_FIFO_STS) & BIT_ADI_FIFO_FULL) {
-		if (--timeout <= 0)
-			return -ETIMEDOUT;
-		udelay(1);
-	}
-	writel_relaxed(val, cf->adi_base + (paddr - SC9830_ADI_PHYS));
-	timeout = 2000;
-	while (!(readl_relaxed(cf->adi_base + REG_ADI_FIFO_STS) & BIT_ADI_FIFO_EMPTY)) {
-		if (--timeout <= 0)
-			break;
-		udelay(1);
-	}
-	return 0;
-}
-
-static u32 sc9830_get_vddarm_uv(struct sc9830_cpufreq *cf)
+static u32 sc9830_get_vddarm_uv(void)
 {
 	u16 reg = 0;
 
-	if (sc9830_adi_read(cf, ANA_REG_GLB_DCDC_ARM, &reg))
+	if (sc2723_adi_read(ANA_REG_GLB_DCDC_ARM, &reg))
 		return 1200000;
 	return DCDC_ARM_MIN_UV + (u32)(reg & DCDC_ARM_MASK) * DCDC_ARM_STEP_UV;
 }
 
-static void sc9830_set_vddarm_uv(struct sc9830_cpufreq *cf, u32 target_uv)
+/* 0 only if the PMIC holds the new voltage: the caller must not speed up otherwise. */
+static int sc9830_set_vddarm_uv(struct sc9830_cpufreq *cf, u32 target_uv)
 {
-	u16 reg = 0;
-	u32 steps, new_reg;
+	u32 old_uv = cf->cur_uv, steps;
+	int ret;
 
-	if (target_uv == cf->cur_uv || target_uv < 900000 || target_uv > 1350000)
-		return;
-	if (sc9830_adi_read(cf, ANA_REG_GLB_DCDC_ARM, &reg))
-		return;
+	if (target_uv < 900000 || target_uv > 1350000)
+		return -EINVAL;
 
 	steps = DIV_ROUND_UP(target_uv - DCDC_ARM_MIN_UV, DCDC_ARM_STEP_UV);
-	if (steps > DCDC_ARM_MASK)
-		steps = DCDC_ARM_MASK;
-	new_reg = (reg & ~DCDC_ARM_MASK) | steps;
-
-	if (!sc9830_adi_write(cf, ANA_REG_GLB_DCDC_ARM, (u16)new_reg)) {
-		if (target_uv > cf->cur_uv) {
-			u32 dly = ((target_uv - cf->cur_uv) / 50000 + 1) * 15;
-			udelay(dly);
-		}
-		cf->cur_uv = sc9830_get_vddarm_uv(cf);
-		cur_vddarm_uv = cf->cur_uv;
+	ret = sc2723_adi_update(ANA_REG_GLB_DCDC_ARM, DCDC_ARM_MASK, steps);
+	if (ret) {
+		/* Unknown now: 0 makes the next switch set it again. */
+		cf->cur_uv = 0;
+		return ret;
 	}
+	if (target_uv > old_uv)
+		udelay(((target_uv - max(old_uv, 900000U)) / 50000 + 1) * 15);
+	cf->cur_uv = target_uv;
+	cur_vddarm_uv = target_uv;
+	return 0;
 }
 
 static u32 sc9830_read_mpll_khz(struct sc9830_cpufreq *cf)
@@ -193,12 +146,18 @@ static int sc9830_cpufreq_target_index(struct cpufreq_policy *policy, unsigned i
 	struct sc9830_cpufreq *cf = g_cf;
 	const struct sc9830_opp *opp = &cf->opps[index];
 	u32 cur_sel, cur_div, reg;
+	int ret;
 
 	mutex_lock(&cf->lock);
 
 	/* Raise voltage BEFORE increasing frequency */
-	if (opp->volt_uv > cf->cur_uv)
-		sc9830_set_vddarm_uv(cf, opp->volt_uv);
+	if (opp->volt_uv > cf->cur_uv) {
+		ret = sc9830_set_vddarm_uv(cf, opp->volt_uv);
+		if (ret) {
+			mutex_unlock(&cf->lock);
+			return ret;
+		}
+	}
 
 	cur_sel = readl_relaxed(cf->ckg_base + REG_CA7_CLK_SEL) & MASK_MCU_SEL;
 	cur_div = (readl_relaxed(cf->ckg_base + REG_CA7_CLK_DIV) & MASK_MCU_DIV) >> SHIFT_MCU_DIV;
@@ -265,39 +224,42 @@ static int __init sc9830_cpufreq_driver_init(void)
 	mutex_init(&cf->lock);
 	cf->ckg_base = ioremap(CA7_CKG_PHYS, CA7_CKG_SIZE);
 	cf->aon_base = ioremap(AON_APB_PHYS, AON_APB_SIZE);
-	cf->adi_base = ioremap(SC9830_ADI_PHYS, SC9830_ADI_SIZE);
-	if (!cf->ckg_base || !cf->aon_base || !cf->adi_base) {
+	if (!cf->ckg_base || !cf->aon_base) {
 		ret = -ENOMEM;
 		goto err_unmap;
 	}
 
 	cf->mpll_khz = sc9830_read_mpll_khz(cf);
 
-	/* Switch SC2723 DCDC_ARM from OTP to SW register control safely */
+	/*
+	 * Move DCDC_ARM from its fused voltage to the register, which must hold a
+	 * voltage that is enough for the boot frequency before it takes over.
+	 */
 	{
-		u16 pwr_sel = 0;
+		u32 steps = DIV_ROUND_UP(DCDC_ARM_SAFE_MAX_UV - DCDC_ARM_MIN_UV,
+					 DCDC_ARM_STEP_UV);
+		u16 pwr_sel;
 
-		if (!sc9830_adi_read(cf, ANA_REG_GLB_PWR_SEL, &pwr_sel) &&
-		    !(pwr_sel & BIT_PWR_SEL_DCDC_ARM)) {
-			u32 steps = DIV_ROUND_UP(DCDC_ARM_SAFE_MAX_UV - DCDC_ARM_MIN_UV,
-						 DCDC_ARM_STEP_UV);
-			u16 arm_reg = 0;
-
-			sc9830_adi_read(cf, ANA_REG_GLB_DCDC_ARM, &arm_reg);
-			sc9830_adi_write(cf, ANA_REG_GLB_DCDC_ARM,
-					 (arm_reg & ~DCDC_ARM_MASK) | (steps & DCDC_ARM_MASK));
+		ret = sc2723_adi_read(ANA_REG_GLB_PWR_SEL, &pwr_sel);
+		if (!ret && !(pwr_sel & BIT_PWR_SEL_DCDC_ARM)) {
+			ret = sc2723_adi_update(ANA_REG_GLB_DCDC_ARM, DCDC_ARM_MASK, steps);
 			udelay(20);
-			sc9830_adi_write(cf, ANA_REG_GLB_PWR_SEL,
-					 pwr_sel | BIT_PWR_SEL_DCDC_ARM);
+			if (!ret)
+				ret = sc2723_adi_update(ANA_REG_GLB_PWR_SEL, BIT_PWR_SEL_DCDC_ARM,
+							BIT_PWR_SEL_DCDC_ARM);
 			udelay(50);
+		}
+		if (ret) {
+			pr_err("sc9830-cpufreq: no control of the CPU supply: %d\n", ret);
+			goto err_unmap;
 		}
 	}
 
-	boot_uv = sc9830_get_vddarm_uv(cf);
+	boot_uv = sc9830_get_vddarm_uv();
+	cf->cur_uv = boot_uv;	/* what is there now, not what the top speed needs */
 	if (boot_uv < 1100000)
 		boot_uv = DCDC_ARM_SAFE_MAX_UV;
-	cf->cur_uv = boot_uv;
-	cur_vddarm_uv = boot_uv;
+	cur_vddarm_uv = cf->cur_uv;
 
 	cf->opps[0] = (struct sc9830_opp){ 384000,           950000,  SEL_768M, 1 };
 	cf->opps[1] = (struct sc9830_opp){ 512000,           950000,  SEL_512M, 0 };
@@ -327,8 +289,6 @@ err_unmap:
 		iounmap(cf->ckg_base);
 	if (cf->aon_base)
 		iounmap(cf->aon_base);
-	if (cf->adi_base)
-		iounmap(cf->adi_base);
 	kfree(cf);
 	return ret;
 }

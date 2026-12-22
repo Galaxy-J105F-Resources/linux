@@ -4,22 +4,12 @@
  * Exposes /sys/class/power_supply/battery (capacity, voltage_now, current_now, status).
  */
 
-#include <linux/delay.h>
-#include <linux/io.h>
+#include <linux/bits.h>
+#include <linux/mfd/sc2723-adi.h>
 #include <linux/module.h>
-#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
-
-#define SC9830_ADI_PHYS			0x40030000
-#define SC9830_ADI_SIZE			0x10000
-#define REG_ADI_RD_CMD			0x24
-#define REG_ADI_RD_DATA			0x28
-#define REG_ADI_FIFO_STS		0x2c
-#define BIT_ADI_RD_BUSY			BIT(31)
-#define BIT_ADI_FIFO_EMPTY		BIT(10)
-#define BIT_ADI_FIFO_FULL		BIT(11)
 
 #define ANA_REG_GLB_ARM_MODULE_EN	0x40038800
 #define BIT_ANA_FGU_EN			BIT(8)
@@ -52,58 +42,13 @@ static const struct ocv_point j1minilte_ocv_table[] = {
 
 struct sc2723_fgu {
 	struct device *dev;
-	void __iomem *adi_base;
-	struct mutex lock;
 	struct power_supply *psy;
 };
-
-static int sc9830_adi_read(struct sc2723_fgu *fgu, u32 paddr, u16 *val)
-{
-	int timeout = 2000;
-	u32 rd;
-
-	mutex_lock(&fgu->lock);
-	writel_relaxed(paddr & 0xffff, fgu->adi_base + REG_ADI_RD_CMD);
-	do {
-		rd = readl_relaxed(fgu->adi_base + REG_ADI_RD_DATA);
-		if (!(rd & BIT_ADI_RD_BUSY)) {
-			*val = rd & 0xffff;
-			mutex_unlock(&fgu->lock);
-			return 0;
-		}
-		udelay(1);
-	} while (--timeout > 0);
-	mutex_unlock(&fgu->lock);
-	return -ETIMEDOUT;
-}
-
-static int sc9830_adi_write(struct sc2723_fgu *fgu, u32 paddr, u16 val)
-{
-	int timeout = 2000;
-
-	mutex_lock(&fgu->lock);
-	while (readl_relaxed(fgu->adi_base + REG_ADI_FIFO_STS) & BIT_ADI_FIFO_FULL) {
-		if (--timeout <= 0) {
-			mutex_unlock(&fgu->lock);
-			return -ETIMEDOUT;
-		}
-		udelay(1);
-	}
-	writel_relaxed(val, fgu->adi_base + (paddr - SC9830_ADI_PHYS));
-	timeout = 2000;
-	while (!(readl_relaxed(fgu->adi_base + REG_ADI_FIFO_STS) & BIT_ADI_FIFO_EMPTY)) {
-		if (--timeout <= 0)
-			break;
-		udelay(1);
-	}
-	mutex_unlock(&fgu->lock);
-	return 0;
-}
 
 static int sc2723_fgu_read_vbat_mv(struct sc2723_fgu *fgu, int *mv)
 {
 	u16 raw = 0;
-	int ret = sc9830_adi_read(fgu, REG_FGU_VOLT_VAL, &raw);
+	int ret = sc2723_adi_read(REG_FGU_VOLT_VAL, &raw);
 
 	if (ret)
 		return ret;
@@ -114,7 +59,7 @@ static int sc2723_fgu_read_vbat_mv(struct sc2723_fgu *fgu, int *mv)
 static int sc2723_fgu_read_cur_ma(struct sc2723_fgu *fgu, int *ma)
 {
 	u16 raw = 0;
-	int ret = sc9830_adi_read(fgu, REG_FGU_CURT_VAL, &raw);
+	int ret = sc2723_adi_read(REG_FGU_CURT_VAL, &raw);
 
 	if (ret)
 		return ret;
@@ -225,7 +170,6 @@ static int sc2723_fgu_probe(struct platform_device *pdev)
 {
 	struct sc2723_fgu *fgu;
 	struct power_supply_config psy_cfg = {};
-	u16 reg = 0;
 	int mv = 0, ma = 0;
 
 	fgu = devm_kzalloc(&pdev->dev, sizeof(*fgu), GFP_KERNEL);
@@ -233,17 +177,11 @@ static int sc2723_fgu_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	fgu->dev = &pdev->dev;
-	mutex_init(&fgu->lock);
-	fgu->adi_base = devm_ioremap(&pdev->dev, SC9830_ADI_PHYS, SC9830_ADI_SIZE);
-	if (!fgu->adi_base)
-		return -ENOMEM;
 
 	/* Ensure SC2723 FGU block & RTC clocks are enabled */
-	if (!sc9830_adi_read(fgu, ANA_REG_GLB_ARM_MODULE_EN, &reg))
-		sc9830_adi_write(fgu, ANA_REG_GLB_ARM_MODULE_EN, reg | BIT_ANA_FGU_EN);
-	if (!sc9830_adi_read(fgu, ANA_REG_GLB_RTC_CLK_EN, &reg))
-		sc9830_adi_write(fgu, ANA_REG_GLB_RTC_CLK_EN,
-				 reg | BIT_RTC_FGU_EN | BIT_RTC_FGUA_EN);
+	sc2723_adi_update(ANA_REG_GLB_ARM_MODULE_EN, BIT_ANA_FGU_EN, BIT_ANA_FGU_EN);
+	sc2723_adi_update(ANA_REG_GLB_RTC_CLK_EN, BIT_RTC_FGU_EN | BIT_RTC_FGUA_EN,
+			  BIT_RTC_FGU_EN | BIT_RTC_FGUA_EN);
 
 	psy_cfg.drv_data = fgu;
 	psy_cfg.fwnode = dev_fwnode(&pdev->dev);

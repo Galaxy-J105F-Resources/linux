@@ -129,6 +129,7 @@
 &dispc {
 	status = "okay";
 	sprd,boot-framebuffer = <&fb_reserved>;
+	backlight = <&backlight>;
 };
 
 &i2c1 {

@@ -101,6 +101,7 @@ config DRM_PIXPAPER
 config DRM_SC9830_TAKEOVER
 	tristate "SC9830 display, taken over from the boot loader"
 	depends on DRM && OF && (ARCH_SPRD || COMPILE_TEST)
+	depends on BACKLIGHT_CLASS_DEVICE
 	select DRM_CLIENT_SELECTION
 	select DRM_GEM_DMA_HELPER
 	select DRM_KMS_HELPER

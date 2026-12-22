@@ -6,8 +6,12 @@
  * MIPI DSI video mode panel. This driver never touches panel, DSI or clocks:
  * it only changes the address of that one layer, at vertical sync, so that
  * rendered buffers reach the screen without a copy and without tearing.
+ *
+ * The controller cannot be switched off. A blanked screen is a black buffer
+ * with the backlight off.
  */
 #include <linux/aperture.h>
+#include <linux/backlight.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
@@ -56,6 +60,8 @@ struct sc9830_dispc {
 	struct delayed_work vsync_lost;
 	void __iomem *regs;
 	u32 boot_addr;
+	dma_addr_t black_addr;
+	struct backlight_device *backlight;
 };
 
 static struct sc9830_dispc *to_dispc(struct drm_device *drm)
@@ -129,7 +135,8 @@ static void sc9830_dispc_flip(struct sc9830_dispc *dispc,
 	struct drm_crtc *crtc = &dispc->pipe.crtc;
 	struct drm_pending_vblank_event *event = crtc->state->event;
 
-	if (state->fb)
+	/* Plane updates also come while blanked: keep the black buffer. */
+	if (state->fb && crtc->state->active)
 		sc9830_dispc_show(dispc,
 				  drm_fb_dma_get_gem_addr(state->fb, state, 0));
 	if (!event)
@@ -152,8 +159,11 @@ static void sc9830_dispc_enable(struct drm_simple_display_pipe *pipe,
 				struct drm_crtc_state *crtc_state,
 				struct drm_plane_state *plane_state)
 {
+	struct sc9830_dispc *dispc = to_dispc(pipe->crtc.dev);
+
 	drm_crtc_vblank_on(&pipe->crtc);
-	sc9830_dispc_flip(to_dispc(pipe->crtc.dev), plane_state);
+	sc9830_dispc_flip(dispc, plane_state);
+	backlight_enable(dispc->backlight);
 }
 
 static void sc9830_dispc_disable(struct drm_simple_display_pipe *pipe)
@@ -161,8 +171,8 @@ static void sc9830_dispc_disable(struct drm_simple_display_pipe *pipe)
 	struct sc9830_dispc *dispc = to_dispc(pipe->crtc.dev);
 	struct drm_pending_vblank_event *event = pipe->crtc.state->event;
 
-	/* The controller cannot be switched off: show the boot picture. */
-	sc9830_dispc_show(dispc, dispc->boot_addr);
+	backlight_disable(dispc->backlight);
+	sc9830_dispc_show(dispc, dispc->black_addr);
 	cancel_delayed_work_sync(&dispc->vsync_lost);
 	drm_crtc_vblank_off(&pipe->crtc);
 	if (event) {
@@ -240,6 +250,7 @@ static void sc9830_dispc_restore(void *data)
 
 	writel(0, dispc->regs + DISPC_INT_EN);
 	sc9830_dispc_show(dispc, dispc->boot_addr);
+	backlight_enable(dispc->backlight);
 }
 
 static int sc9830_dispc_probe(struct platform_device *pdev)
@@ -251,6 +262,7 @@ static int sc9830_dispc_probe(struct platform_device *pdev)
 	struct drm_device *drm;
 	struct device_node *np;
 	struct resource boot_fb;
+	void *black;
 	int irq, ret;
 
 	dispc = devm_drm_dev_alloc(dev, &sc9830_dispc_driver,
@@ -273,6 +285,10 @@ static int sc9830_dispc_probe(struct platform_device *pdev)
 		return ret;
 	dispc->boot_addr = boot_fb.start;
 
+	dispc->backlight = devm_of_find_backlight(dev);
+	if (IS_ERR(dispc->backlight))
+		return PTR_ERR(dispc->backlight);
+
 	/* Only take over a controller that is already driving our panel. */
 	if (readl(dispc->regs + DISPC_SIZE_XY) != SIZE_XY_WANTED)
 		return dev_err_probe(dev, -ENODEV,
@@ -289,6 +305,12 @@ static int sc9830_dispc_probe(struct platform_device *pdev)
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
 		return ret;
+
+	/* Comes zeroed, which is black. */
+	black = dmam_alloc_coherent(dev, PITCH * HEIGHT, &dispc->black_addr,
+				    GFP_KERNEL);
+	if (!black)
+		return -ENOMEM;
 
 	ret = drmm_mode_config_init(drm);
 	if (ret)

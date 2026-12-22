@@ -56,6 +56,13 @@
 			size = <0x02000000>;
 		};
 
+		/* room for five camera buffers of 3 MB; usable for other things meanwhile */
+		cam_pool: camera-pool {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x01000000>;
+		};
+
 		ramoops@86b00000 {
 			compatible = "ramoops";
 			reg = <0x86b00000 0x00100000>;
@@ -111,6 +118,7 @@
 		main-pwdn-gpios = <&ap_gpio 46 GPIO_ACTIVE_HIGH>;
 		sub-reset-gpios = <&ap_gpio 45 GPIO_ACTIVE_HIGH>;
 		sub-pwdn-gpios = <&ap_gpio 47 GPIO_ACTIVE_HIGH>;
+		memory-region = <&cam_pool>;
 	};
 
 	sprd-marlin {

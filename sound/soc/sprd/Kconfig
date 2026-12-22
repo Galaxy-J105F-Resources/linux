@@ -17,4 +17,16 @@ config SND_SOC_SPRD_MCDT
 	  is used for sound stream transmission between audio subsystem
 	  and other AP/CP subsystem.
 
+config SND_SOC_SC9830
+	tristate "Spreadtrum SC9830 playback (VBC and SC2723 codec)"
+	depends on ARCH_SPRD && OF
+	depends on SPRD_DMA
+	select MFD_SYSCON
+	select SC2723_ADI
+	help
+	  Say Y or M for sound output on SC9830 phones with the SC2723 PMIC,
+	  such as the Samsung SM-J105F: headphones and the built-in speaker.
+	  Builds two modules, sc9830-vbc and sc9830-codec. Recording is not
+	  supported.
+
 endmenu

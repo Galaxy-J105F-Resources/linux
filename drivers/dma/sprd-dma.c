@@ -94,6 +94,7 @@
 /* SPRD_DMA_CHN_PAUSE register definition */
 #define SPRD_DMA_PAUSE_EN		BIT(0)
 #define SPRD_DMA_PAUSE_STS		BIT(2)
+#define SC9830_DMA_PAUSE_STS		BIT(16)
 #define SPRD_DMA_PAUSE_CNT		0x2000
 
 /* DMA_CHN_WARP_* register definition */
@@ -232,7 +233,7 @@ static inline struct sprd_dma_dev *to_sprd_dma_dev(struct dma_chan *c)
 {
 	struct sprd_dma_chn *schan = to_sprd_dma_chan(c);
 
-	return container_of(schan, struct sprd_dma_dev, channels[c->chan_id]);
+	return container_of(schan, struct sprd_dma_dev, channels[schan->chn_num]);
 }
 
 static inline struct sprd_dma_desc *to_sprd_dma_desc(struct virt_dma_desc *vd)
@@ -323,6 +324,7 @@ static void sprd_dma_soft_request(struct sprd_dma_chn *schan)
 static void sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
 {
 	struct sprd_dma_dev *sdev = to_sprd_dma_dev(&schan->vc.chan);
+	u32 paused = sdev->bus32 ? SC9830_DMA_PAUSE_STS : SPRD_DMA_PAUSE_STS;
 	u32 pause, timeout = SPRD_DMA_PAUSE_CNT;
 
 	if (enable) {
@@ -331,7 +333,7 @@ static void sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
 
 		do {
 			pause = readl(schan->chn_base + SPRD_DMA_CHN_PAUSE);
-			if (pause & SPRD_DMA_PAUSE_STS)
+			if (pause & paused)
 				break;
 
 			cpu_relax();
@@ -764,6 +766,13 @@ static int sprd_dma_fill_desc(struct dma_chan *chan,
 		src_step = SPRD_DMA_NONE_STEP;
 	}
 
+	if (schan->linklist.mem_step) {
+		if (dir == DMA_MEM_TO_DEV)
+			src_step = schan->linklist.mem_step;
+		else
+			dst_step = schan->linklist.mem_step;
+	}
+
 	src_datawidth = sprd_dma_get_datawidth(slave_cfg->src_addr_width);
 	if (src_datawidth < 0) {
 		dev_err(sdev->dma_dev.dev, "invalid source datawidth\n");
@@ -962,10 +971,12 @@ sprd_dma_prep_slave_sg(struct dma_chan *chan, struct scatterlist *sgl,
 		schan->linklist.phy_addr = ll_cfg->phy_addr;
 		schan->linklist.virt_addr = ll_cfg->virt_addr;
 		schan->linklist.wrap_addr = ll_cfg->wrap_addr;
+		schan->linklist.mem_step = ll_cfg->mem_step;
 	} else {
 		schan->linklist.phy_addr = 0;
 		schan->linklist.virt_addr = 0;
 		schan->linklist.wrap_addr = 0;
+		schan->linklist.mem_step = 0;
 	}
 
 	/*

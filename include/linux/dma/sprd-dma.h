@@ -121,6 +121,8 @@ enum sprd_dma_int_type {
  * @wrap_addr: the wrap address for link-list mode, which means once the
  * transfer address reaches the wrap address, the next transfer address
  * will jump to the address specified by wrap_to register.
+ * @mem_step: bytes from one item in memory to the next, 0 for no gap. Lets one
+ * channel pick every second sample out of an interleaved stereo buffer.
  *
  * The Spreadtrum DMA controller supports the link-list mode, that means slaves
  * can supply several groups configurations (each configuration represents one
@@ -185,6 +187,7 @@ struct sprd_dma_linklist {
 	unsigned long virt_addr;
 	phys_addr_t phy_addr;
 	phys_addr_t wrap_addr;
+	u32 mem_step;
 };
 
 #endif

@@ -76,16 +76,20 @@ module_param(hi544_dphy75, uint, 0644);
 #define BIT_MM_CKG_EB			BIT(6)
 #define REG_MM_AHB_RST			0x04
 #define BIT_MM_DCAM_RST			BIT(0)
-#define BIT_MM_CSI_RST			BIT(4)
+#define BIT_MM_CSI_RST			BIT(5)
 #define REG_MM_AHB_CKG_EB		0x08
-#define BIT_MM_CKG_DCAM_MIPI_EB		BIT(0)
+#define BIT_MM_CKG_CPHY_CFG_EB		BIT(0)
+#define BIT_MM_CKG_MIPI_CSI_EB		BIT(1)
 #define BIT_MM_CKG_SENSOR_EB		BIT(2)
 #define BIT_MM_CKG_DCAM_EB		BIT(3)
 #define REG_MM_AHB_CSI_PHY_SEL		0x0c
 
 #define MM_CLK_PHYS			0x60e00000
-#define REG_MM_CLK_DCAM			0x20
+#define REG_MM_CLK_MM_AHB		0x20
+#define MM_AHB_128M			2
 #define REG_MM_CLK_SENSOR		0x24
+#define REG_MM_CLK_DCAM			0x2c
+#define DCAM_312M			3	/* 0 to 2: 76.8, 128, 256 MHz */
 
 /* Synopsys MIPI CSI-2 Host registers (base 0x60c00000) */
 #define CSI2_VERSION			0x00
@@ -112,26 +116,27 @@ module_param(hi544_dphy75, uint, 0644);
 #define DCAM_INT_RAW			0x48
 #define DCAM_FRM_ADDR0			0x4c
 #define DCAM_ENDIAN_SEL			0x6c
-#define DCAM_PATH0_TRIM_START		0x9c
-#define DCAM_PATH0_TRIM_SIZE		0xa0
-#define DCAM_AHBM_STS			0xc0
+#define DCAM_AHBM_STS			0x70
+#define DCAM_PATH0_TRIM_START		0xb8
+#define DCAM_PATH0_TRIM_SIZE		0xbc
 #define CAP_MIPI_CTRL			0x128
 #define CAP_MIPI_FRM_CTRL		0x12c
 #define CAP_MIPI_START			0x130
 #define CAP_MIPI_END			0x134
 #define CAP_MIPI_IMG_DECI		0x138
 
-#define DCAM_IRQ_CAP_SOF		BIT(0)
-#define DCAM_IRQ_CAP_EOF		BIT(1)
 #define DCAM_IRQ_PATH0_DONE		BIT(4)
-#define DCAM_IRQ_PATH0_OV		BIT(10)
-#define DCAM_IRQ_MIPI_OV		BIT(18)
+#define DCAM_IRQ_PATH0_OV		BIT(5)
+#define DCAM_IRQ_LINE_ERR		BIT(10)
+#define DCAM_IRQ_FRAME_ERR		BIT(11)
+#define DCAM_IRQ_MIPI_OV		BIT(14)
+#define DCAM_IRQ_ERRORS			(DCAM_IRQ_PATH0_OV | DCAM_IRQ_LINE_ERR | \
+					 DCAM_IRQ_FRAME_ERR | DCAM_IRQ_MIPI_OV)
 
 /*
- * The rear camera's DCAM writes about 107 KB past the end of every 1280x960 frame
- * (measured with a guard region: roughly 42 extra lines). Buffers that are exactly
- * one frame long let that spill into the next allocation, which was cached file
- * pages or another buffer. Every buffer therefore carries room for the overrun.
+ * A DCAM that loses lines writes past the end of the frame: about 107 KB for
+ * 1280x960 when its clock was too slow for the rear camera. Frames have the exact
+ * size since that is fixed, but a buffer must stay safe if lines are lost again.
  */
 #define SC9830_DMA_SLACK		(512 * 1024)
 
@@ -169,7 +174,7 @@ struct sc9830_cam_dev {
 	void *dummy_vaddr;
 	dma_addr_t dummy_dma;
 	u32 sequence;
-	u32 irq_count;
+	u32 error_count;
 };
 
 struct sc9830_cam_hw {
@@ -314,7 +319,8 @@ static void sc9830_csi2_start(struct sc9830_cam_hw *hw, enum sc9830_sensor_id id
 	}
 
 	/* Enable CSI clocks & pulse CSI reset */
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) | BIT_MM_CKG_DCAM_MIPI_EB,
+	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) |
+		       BIT_MM_CKG_CPHY_CFG_EB | BIT_MM_CKG_MIPI_CSI_EB,
 		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
 	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_RST) | BIT_MM_CSI_RST,
 		       hw->mm_ahb + REG_MM_AHB_RST);
@@ -542,7 +548,8 @@ static irqreturn_t sc9830_dcam_isr(int irq, void *priv)
 	spin_lock_irqsave(&hw->irqlock, flags);
 	cam = hw->active;
 	if (cam) {
-		cam->irq_count++;
+		if (sts & DCAM_IRQ_ERRORS)
+			cam->error_count++;
 		if (sts & DCAM_IRQ_PATH0_DONE) {
 			if (cam->cur_buf) {
 				cam->cur_buf->vb.vb2_buf.timestamp = ktime_get_ns();
@@ -574,8 +581,12 @@ static void sc9830_dcam_start(struct sc9830_cam_dev *cam)
 	struct sc9830_cam_hw *hw = cam->hw;
 	unsigned long flags;
 
-	/* Enable 256 MHz DCAM clock & reset DCAM */
-	writel_relaxed(2, hw->mm_clk + REG_MM_CLK_DCAM);
+	/*
+	 * The rear camera sends 176 million pixels a second. The 76.8 MHz that the
+	 * DCAM starts with garble nearly every line of it.
+	 */
+	writel_relaxed(MM_AHB_128M, hw->mm_clk + REG_MM_CLK_MM_AHB);
+	writel_relaxed(DCAM_312M, hw->mm_clk + REG_MM_CLK_DCAM);
 	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) | BIT_MM_CKG_DCAM_EB,
 		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
 	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_RST) | BIT_MM_DCAM_RST,
@@ -623,12 +634,17 @@ static void sc9830_dcam_start(struct sc9830_cam_dev *cam)
 			       hw->dcam_base + DCAM_PATH0_TRIM_SIZE);
 	}
 
-	/* Path0 little-endian + AXI write/read little-endian */
-	writel_relaxed((1 << 4) | BIT(18) | BIT(19), hw->dcam_base + DCAM_ENDIAN_SEL);
+	/*
+	 * Path0 byte order (bits 5:4) and AXI write/read little-endian. The names are
+	 * the wrong way round for RAW10: "big" (0) gives little-endian words in pixel
+	 * order, "little" (1) reverses the four bytes of each pixel pair. YUYV needs 1.
+	 */
+	writel_relaxed((cam->id == SENSOR_FRONT_SR030 ? 1 << 4 : 0) | BIT(18) | BIT(19),
+		       hw->dcam_base + DCAM_ENDIAN_SEL);
 
 	spin_lock_irqsave(&hw->irqlock, flags);
 	cam->sequence = 0;
-	cam->irq_count = 0;
+	cam->error_count = 0;
 	hw->active = cam;
 	sc9830_dcam_set_next_buf(cam);
 	spin_unlock_irqrestore(&hw->irqlock, flags);
@@ -636,9 +652,7 @@ static void sc9830_dcam_start(struct sc9830_cam_dev *cam)
 	/* Force copy, enable Path0, enable IRQs, start capture */
 	writel_relaxed(BIT(0), hw->dcam_base + DCAM_CONTROL);
 	writel_relaxed(BIT(9) | BIT(0), hw->dcam_base + DCAM_CFG);
-	writel_relaxed(DCAM_IRQ_PATH0_DONE | DCAM_IRQ_CAP_SOF | DCAM_IRQ_CAP_EOF |
-		       DCAM_IRQ_PATH0_OV | DCAM_IRQ_MIPI_OV,
-		       hw->dcam_base + DCAM_INT_MASK);
+	writel_relaxed(DCAM_IRQ_PATH0_DONE | DCAM_IRQ_ERRORS, hw->dcam_base + DCAM_INT_MASK);
 	writel_relaxed(BIT(2) | BIT(9), hw->dcam_base + DCAM_CONTROL);
 }
 
@@ -766,14 +780,14 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 	}
 
 	msleep(60);
-	dev_info(hw->dev, "%s streaming: csi2_ver=0x%08x phy_state=0x%08x err1=0x%08x err2=0x%08x dcam_raw=0x%08x irqs=%u\n",
+	dev_info(hw->dev, "%s streaming: csi2_ver=0x%08x phy_state=0x%08x err1=0x%08x err2=0x%08x dcam_raw=0x%08x errors=%u\n",
 		 cam->dev_name,
 		 readl_relaxed(hw->csi2_base + CSI2_VERSION),
 		 readl_relaxed(hw->csi2_base + CSI2_PHY_STATE),
 		 readl_relaxed(hw->csi2_base + CSI2_ERR1),
 		 readl_relaxed(hw->csi2_base + CSI2_ERR2),
 		 readl_relaxed(hw->dcam_base + DCAM_INT_RAW),
-		 cam->irq_count);
+		 cam->error_count);
 	mutex_unlock(&hw->stream_lock);
 	return 0;
 
@@ -791,8 +805,8 @@ static void sc9830_stop_streaming(struct vb2_queue *vq)
 	struct sc9830_cam_hw *hw = cam->hw;
 
 	mutex_lock(&hw->stream_lock);
-	dev_info(hw->dev, "%s stopping: seq=%u irqs=%u phy_state=0x%08x dcam_raw=0x%08x\n",
-		 cam->dev_name, cam->sequence, cam->irq_count,
+	dev_info(hw->dev, "%s stopping: seq=%u errors=%u phy_state=0x%08x dcam_raw=0x%08x\n",
+		 cam->dev_name, cam->sequence, cam->error_count,
 		 readl_relaxed(hw->csi2_base + CSI2_PHY_STATE),
 		 readl_relaxed(hw->dcam_base + DCAM_INT_RAW));
 

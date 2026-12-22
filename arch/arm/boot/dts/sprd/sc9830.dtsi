@@ -246,10 +246,11 @@
 			sprd,aon-apb = <&aon_apb>;
 		};
 
-		timer_src: timer@40050020 {
+		/* The third timer of the block counts at 26 MHz, the first two at 32 kHz. */
+		timer_src: timer@40050040 {
 			compatible = "sprd,scx35-timer-src";
-			reg = <0x40050020 0x20>;
-			clocks = <&ext_32k>;
+			reg = <0x40050040 0x20>;
+			clocks = <&ext_26m>;
 		};
 
 		uart0: serial@70000000 {

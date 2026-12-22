@@ -23,7 +23,7 @@
 
 wlan_info_t g_wlan = { 0 };
 
-unsigned int g_dbg = 0xFFFFFFFF;
+unsigned int g_dbg;	/* bit 1: system, bit 2: data path */
 static int g_wifi_chn = 9;
 
 wlan_ieee80211_regdomain wlan_regdom_11 = {
@@ -1847,8 +1847,6 @@ int wlan_module_init(struct device *dev)
 	if (ret) {
 		printke("Couldn't register inetaddr notifier \n");
 	}
-	g_dbg = 0x0;
-	SET_BIT(g_dbg,1);
 	g_wlan.sync.drv_status = 1;
 	g_wlan.sync.cp2_status = 1;	
 	printke("%s ok!\n", __func__);

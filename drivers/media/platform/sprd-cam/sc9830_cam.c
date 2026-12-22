@@ -4,7 +4,8 @@
  *
  * Dual-camera support for Samsung Galaxy J1 Mini LTE (SM-J105F):
  *  - /dev/video0: Rear 5MP RAW10 sensor (HI544 @ i2c0 0x28, CSI2 D-PHY A, 2-lane,
- *                 hardware-cropped 1280x960 loose 16-bit SGBRG10)
+ *                 hardware-cropped to 1280x960), as 640x480 YUYV with automatic
+ *                 exposure and white balance, or as loose 16-bit SGBRG10
  *  - /dev/video1: Front VGA YUV422 sensor (SR030PC50 @ i2c0 0x30, CSI2 D-PHY B, 1-lane)
  */
 
@@ -18,16 +19,19 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
+#include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
 #include <media/videobuf2-dma-contig.h>
 #include <media/videobuf2-v4l2.h>
 
 #include "sr030pc50_regs.h"
 #include "hi544_regs.h"
+#include "hi544_isp.h"
 
 static unsigned int hi544_dphy44 = 0x72;
 module_param(hi544_dphy44, uint, 0644);
@@ -156,10 +160,7 @@ struct sc9830_cam_dev {
 	struct sc9830_cam_hw *hw;
 	enum sc9830_sensor_id id;
 	bool present;
-	u32 width;
-	u32 height;
 	u32 pixfmt;
-	u32 bytesperline;
 	u32 sizeimage;
 	const char *card_name;
 	const char *dev_name;
@@ -171,10 +172,28 @@ struct sc9830_cam_dev {
 
 	struct list_head buf_list;
 	struct sc9830_buf *cur_buf;
-	void *dummy_vaddr;
-	dma_addr_t dummy_dma;
 	u32 sequence;
 	u32 error_count;
+
+	/* rear camera only, protected by the lock of ctrl_handler */
+	struct {	/* exposure cluster */
+		struct v4l2_ctrl *auto_exposure;
+		struct v4l2_ctrl *exposure;
+		struct v4l2_ctrl *gain;
+	};
+	struct {	/* white balance cluster */
+		struct v4l2_ctrl *auto_wb;
+		struct v4l2_ctrl *red;
+		struct v4l2_ctrl *blue;
+	};
+	u32 ae_lines;
+	u32 ae_gain;
+	u32 ae_wait;		/* first frame that shows the last change */
+	u32 wb_red;
+	u32 wb_blue;
+	bool wb_known;
+	bool lut_dirty;
+	u8 lut[3][1024];	/* red, green, blue */
 };
 
 struct sc9830_cam_hw {
@@ -519,17 +538,24 @@ static int sc9830_hi544_init_regs(struct sc9830_cam_hw *hw)
 
 /* ---- DCAM Path0 ---- */
 
+/* What the DCAM writes, which is more than the frame if the rear camera gives YUYV. */
+static u32 sc9830_dma_size(struct sc9830_cam_dev *cam)
+{
+	u32 frame = cam->id == SENSOR_FRONT_SR030 ? SR030_SIZEIMAGE : HI544_SIZEIMAGE;
+
+	return frame + SC9830_DMA_SLACK;
+}
+
+/* Without another buffer the DCAM goes on with the current one: that frame is dropped. */
 static void sc9830_dcam_set_next_buf(struct sc9830_cam_dev *cam)
 {
-	dma_addr_t dma = cam->dummy_dma;
+	dma_addr_t dma;
 
 	if (!list_empty(&cam->buf_list)) {
 		cam->cur_buf = list_first_entry(&cam->buf_list, struct sc9830_buf, list);
 		list_del(&cam->cur_buf->list);
-		dma = vb2_dma_contig_plane_dma_addr(&cam->cur_buf->vb.vb2_buf, 0);
-	} else {
-		cam->cur_buf = NULL;
 	}
+	dma = vb2_dma_contig_plane_dma_addr(&cam->cur_buf->vb.vb2_buf, 0);
 	writel_relaxed((u32)dma, cam->hw->dcam_base + DCAM_FRM_ADDR0);
 }
 
@@ -551,13 +577,14 @@ static irqreturn_t sc9830_dcam_isr(int irq, void *priv)
 		if (sts & DCAM_IRQ_ERRORS)
 			cam->error_count++;
 		if (sts & DCAM_IRQ_PATH0_DONE) {
-			if (cam->cur_buf) {
+			if (!list_empty(&cam->buf_list)) {
 				cam->cur_buf->vb.vb2_buf.timestamp = ktime_get_ns();
-				cam->cur_buf->vb.sequence = cam->sequence++;
+				cam->cur_buf->vb.sequence = cam->sequence;
 				cam->cur_buf->vb.field = V4L2_FIELD_NONE;
 				vb2_set_plane_payload(&cam->cur_buf->vb.vb2_buf, 0, cam->sizeimage);
 				vb2_buffer_done(&cam->cur_buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
 			}
+			cam->sequence++;
 			sc9830_dcam_set_next_buf(cam);
 			writel_relaxed(readl_relaxed(hw->dcam_base + DCAM_CONTROL) | BIT(9),
 				       hw->dcam_base + DCAM_CONTROL);
@@ -705,10 +732,14 @@ static int sc9830_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
 {
 	struct sc9830_cam_dev *cam = vb2_get_drv_priv(vq);
 
-	if (*nplanes)
-		return sizes[0] < cam->sizeimage + SC9830_DMA_SLACK ? -EINVAL : 0;
+	/*
+	 * Coherent memory comes only from the CMA area, where the desktop's screen
+	 * buffers leave no gap that is large enough. This kind falls back to normal
+	 * memory, and the CPU reads it through the cache, which YUYV needs.
+	 */
+	vq->non_coherent_mem = 1;
 	*nplanes = 1;
-	sizes[0] = cam->sizeimage + SC9830_DMA_SLACK;
+	sizes[0] = sc9830_dma_size(cam);
 	return 0;
 }
 
@@ -721,6 +752,69 @@ static void sc9830_buf_queue(struct vb2_buffer *vb)
 	spin_lock_irqsave(&cam->hw->irqlock, flags);
 	list_add_tail(&buf->list, &cam->buf_list);
 	spin_unlock_irqrestore(&cam->hw->irqlock, flags);
+}
+
+static int sc9830_hi544_set_exposure(struct sc9830_cam_dev *cam)
+{
+	struct sc9830_cam_hw *hw = cam->hw;
+	int ret;
+
+	hi544_write16(hw, 0x0046, 0x0100);
+	ret = hi544_write16(hw, 0x0006, max_t(u16, 1984, (cam->ae_lines + 4) & ~1));
+	if (!ret)
+		ret = hi544_write16(hw, 0x0004, cam->ae_lines);
+	if (!ret)
+		ret = hi544_write16(hw, 0x003a, (cam->ae_gain - HI544_GAIN_MIN) << 8);
+	hi544_write16(hw, 0x0046, 0x0000);
+
+	/* The sensor uses it for the frame after next. */
+	cam->ae_wait = READ_ONCE(cam->sequence) + 3;
+	return ret;
+}
+
+/* Runs when the application takes a frame, so an idle camera costs nothing. */
+static void sc9830_buf_finish(struct vb2_buffer *vb)
+{
+	struct sc9830_cam_dev *cam = vb2_get_drv_priv(vb->vb2_queue);
+	u32 sequence = to_vb2_v4l2_buffer(vb)->sequence;
+	struct hi544_stats st;
+	void *frame;
+
+	/* Not for frames that are thrown away because the stream has stopped */
+	if (cam->id != SENSOR_REAR_HI544 || vb->state != VB2_BUF_STATE_DONE ||
+	    cam->hw->active != cam)
+		return;
+	frame = vb2_plane_vaddr(vb, 0);
+	if (!frame)
+		return;
+
+	hi544_measure(frame, HI544_WIDTH, HI544_HEIGHT, &st);
+
+	v4l2_ctrl_lock(cam->auto_exposure);
+	if (cam->auto_exposure->cur.val == V4L2_EXPOSURE_AUTO && sequence >= cam->ae_wait &&
+	    hi544_auto_exposure(&st, &cam->ae_lines, &cam->ae_gain))
+		sc9830_hi544_set_exposure(cam);
+
+	if (cam->auto_wb->cur.val) {
+		u32 red = cam->wb_red, blue = cam->wb_blue;
+
+		hi544_auto_white(&st, !cam->wb_known, &cam->wb_red, &cam->wb_blue);
+		cam->wb_known = true;
+		if (red != cam->wb_red || blue != cam->wb_blue)
+			cam->lut_dirty = true;
+	}
+
+	if (cam->pixfmt == V4L2_PIX_FMT_YUYV) {
+		if (cam->lut_dirty) {
+			hi544_build_lut(cam->lut[0], cam->wb_red);
+			hi544_build_lut(cam->lut[1], HI544_WB_ONE);
+			hi544_build_lut(cam->lut[2], cam->wb_blue);
+			cam->lut_dirty = false;
+		}
+		hi544_to_yuyv(frame, HI544_WIDTH, HI544_HEIGHT,
+			      cam->lut[0], cam->lut[1], cam->lut[2]);
+	}
+	v4l2_ctrl_unlock(cam->auto_exposure);
 }
 
 static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
@@ -736,17 +830,9 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 		return -EBUSY;
 	}
 
-	cam->dummy_vaddr = dma_alloc_coherent(hw->dev, cam->sizeimage + SC9830_DMA_SLACK,
-					      &cam->dummy_dma, GFP_KERNEL);
-	if (!cam->dummy_vaddr) {
-		mutex_unlock(&hw->stream_lock);
-		sc9830_return_buffers(cam, VB2_BUF_STATE_QUEUED);
-		return -ENOMEM;
-	}
-
 	ret = sc9830_mm_power_on(hw);
 	if (ret)
-		goto err_free_dummy;
+		goto err_return;
 	/* Whatever the last user left in the DCAM must not run when frames arrive. */
 	sc9830_dcam_reset(hw);
 	writel_relaxed(0, hw->dcam_base + DCAM_CONTROL);
@@ -776,7 +862,7 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 			sc9830_sr030_power_off(hw);
 		else
 			sc9830_hi544_power_off(hw);
-		goto err_free_dummy;
+		goto err_return;
 	}
 
 	msleep(60);
@@ -791,9 +877,7 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 	mutex_unlock(&hw->stream_lock);
 	return 0;
 
-err_free_dummy:
-	dma_free_coherent(hw->dev, cam->sizeimage + SC9830_DMA_SLACK, cam->dummy_vaddr, cam->dummy_dma);
-	cam->dummy_vaddr = NULL;
+err_return:
 	mutex_unlock(&hw->stream_lock);
 	sc9830_return_buffers(cam, VB2_BUF_STATE_QUEUED);
 	return ret;
@@ -817,10 +901,6 @@ static void sc9830_stop_streaming(struct vb2_queue *vq)
 	else
 		sc9830_hi544_power_off(hw);
 
-	if (cam->dummy_vaddr) {
-		dma_free_coherent(hw->dev, cam->sizeimage + SC9830_DMA_SLACK, cam->dummy_vaddr, cam->dummy_dma);
-		cam->dummy_vaddr = NULL;
-	}
 	mutex_unlock(&hw->stream_lock);
 
 	sc9830_return_buffers(cam, VB2_BUF_STATE_ERROR);
@@ -829,38 +909,53 @@ static void sc9830_stop_streaming(struct vb2_queue *vq)
 static const struct vb2_ops sc9830_vb2_ops = {
 	.queue_setup     = sc9830_queue_setup,
 	.buf_queue       = sc9830_buf_queue,
+	.buf_finish      = sc9830_buf_finish,
 	.start_streaming = sc9830_start_streaming,
 	.stop_streaming  = sc9830_stop_streaming,
 };
 
-/* ---- V4L2 controls (HI544 exposure & analog gain) ---- */
+/* ---- V4L2 controls (HI544 exposure, gain & white balance) ---- */
 
 static int sc9830_hi544_s_ctrl(struct v4l2_ctrl *ctrl)
 {
-	struct sc9830_cam_dev *cam = container_of(ctrl->handler, struct sc9830_cam_dev, ctrl_handler);
-	struct sc9830_cam_hw *hw = cam->hw;
-	u16 vts, reg_gain;
-	int ret = 0;
-
-	/* Only write to sensor over I2C when rear camera is powered & active */
-	if (hw->active != cam)
-		return 0;
+	struct sc9830_cam_dev *cam = container_of(ctrl->handler, struct sc9830_cam_dev,
+						  ctrl_handler);
 
 	switch (ctrl->id) {
-	case V4L2_CID_EXPOSURE:
-		vts = max_t(u16, 1984, (ctrl->val + 4) & ~1);
-		hi544_write16(hw, 0x0046, 0x0100);
-		ret = hi544_write16(hw, 0x0006, vts);
-		if (!ret)
-			ret = hi544_write16(hw, 0x0004, (u16)ctrl->val);
-		hi544_write16(hw, 0x0046, 0x0000);
-		return ret;
-	case V4L2_CID_GAIN:
-		reg_gain = ((u16)(ctrl->val - 16) << 8) & 0xff00;
-		hi544_write16(hw, 0x0046, 0x0100);
-		ret = hi544_write16(hw, 0x003a, reg_gain);
-		hi544_write16(hw, 0x0046, 0x0000);
-		return ret;
+	case V4L2_CID_EXPOSURE_AUTO:
+		if (ctrl->val == V4L2_EXPOSURE_MANUAL) {
+			cam->ae_lines = cam->exposure->val;
+			cam->ae_gain = cam->gain->val;
+		}
+		/* Only write to the sensor over I2C while it is powered & active */
+		return cam->hw->active == cam ? sc9830_hi544_set_exposure(cam) : 0;
+	case V4L2_CID_AUTO_WHITE_BALANCE:
+		if (!ctrl->val) {
+			cam->wb_red = cam->red->val;
+			cam->wb_blue = cam->blue->val;
+			cam->lut_dirty = true;
+		}
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+/* What the automatic modes chose */
+static int sc9830_hi544_g_volatile_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct sc9830_cam_dev *cam = container_of(ctrl->handler, struct sc9830_cam_dev,
+						  ctrl_handler);
+
+	switch (ctrl->id) {
+	case V4L2_CID_EXPOSURE_AUTO:
+		cam->exposure->val = cam->ae_lines;
+		cam->gain->val = cam->ae_gain;
+		return 0;
+	case V4L2_CID_AUTO_WHITE_BALANCE:
+		cam->red->val = cam->wb_red;
+		cam->blue->val = cam->wb_blue;
+		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -868,7 +963,37 @@ static int sc9830_hi544_s_ctrl(struct v4l2_ctrl *ctrl)
 
 static const struct v4l2_ctrl_ops sc9830_hi544_ctrl_ops = {
 	.s_ctrl = sc9830_hi544_s_ctrl,
+	.g_volatile_ctrl = sc9830_hi544_g_volatile_ctrl,
 };
+
+static int sc9830_hi544_init_ctrls(struct sc9830_cam_dev *cam)
+{
+	const struct v4l2_ctrl_ops *ops = &sc9830_hi544_ctrl_ops;
+	struct v4l2_ctrl_handler *hdl = &cam->ctrl_handler;
+
+	cam->ae_lines = 3 * HI544_LINES_FLICKER;
+	cam->ae_gain = HI544_GAIN_MIN;
+	cam->wb_red = 2 * HI544_WB_ONE;
+	cam->wb_blue = 2 * HI544_WB_ONE;
+	cam->lut_dirty = true;
+
+	v4l2_ctrl_handler_init(hdl, 6);
+	cam->auto_exposure = v4l2_ctrl_new_std_menu(hdl, ops, V4L2_CID_EXPOSURE_AUTO,
+						    V4L2_EXPOSURE_MANUAL, 0, V4L2_EXPOSURE_AUTO);
+	cam->exposure = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_EXPOSURE, HI544_LINES_MIN,
+					  HI544_LINES_MAX, 1, cam->ae_lines);
+	cam->gain = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_GAIN, HI544_GAIN_MIN,
+				      HI544_GAIN_MAX, 1, cam->ae_gain);
+	cam->auto_wb = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_AUTO_WHITE_BALANCE, 0, 1, 1, 1);
+	cam->red = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_RED_BALANCE, 64, 1023, 1, cam->wb_red);
+	cam->blue = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_BLUE_BALANCE, 64, 1023, 1, cam->wb_blue);
+	if (hdl->error)
+		return hdl->error;
+
+	v4l2_ctrl_auto_cluster(3, &cam->auto_exposure, V4L2_EXPOSURE_MANUAL, true);
+	v4l2_ctrl_auto_cluster(3, &cam->auto_wb, 0, true);
+	return 0;
+}
 
 /* ---- V4L2 ioctls ---- */
 
@@ -886,9 +1011,46 @@ static int sc9830_enum_fmt(struct file *file, void *fh, struct v4l2_fmtdesc *f)
 {
 	struct sc9830_cam_dev *cam = video_drvdata(file);
 
-	if (f->index > 0)
+	if (f->index > (cam->id == SENSOR_REAR_HI544 ? 1 : 0))
 		return -EINVAL;
-	f->pixelformat = cam->pixfmt;
+	f->pixelformat = f->index ? V4L2_PIX_FMT_SGBRG10 : V4L2_PIX_FMT_YUYV;
+	return 0;
+}
+
+static void sc9830_fill_fmt(struct sc9830_cam_dev *cam, u32 pixfmt, struct v4l2_pix_format *pix)
+{
+	bool raw = cam->id == SENSOR_REAR_HI544 && pixfmt == V4L2_PIX_FMT_SGBRG10;
+
+	/* The rear camera's YUYV has half the width and height, as the front's sensor. */
+	pix->width        = raw ? HI544_WIDTH : SR030_WIDTH;
+	pix->height       = raw ? HI544_HEIGHT : SR030_HEIGHT;
+	pix->pixelformat  = raw ? V4L2_PIX_FMT_SGBRG10 : V4L2_PIX_FMT_YUYV;
+	pix->field        = V4L2_FIELD_NONE;
+	pix->bytesperline = pix->width * 2;
+	pix->sizeimage    = pix->bytesperline * pix->height;
+	pix->colorspace   = raw ? V4L2_COLORSPACE_RAW : V4L2_COLORSPACE_SRGB;
+	pix->ycbcr_enc    = V4L2_YCBCR_ENC_DEFAULT;
+	pix->quantization = V4L2_QUANTIZATION_DEFAULT;
+	pix->xfer_func    = V4L2_XFER_FUNC_DEFAULT;
+}
+
+static int sc9830_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
+{
+	sc9830_fill_fmt(video_drvdata(file), f->fmt.pix.pixelformat, &f->fmt.pix);
+	return 0;
+}
+
+static int sc9830_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
+{
+	struct sc9830_cam_dev *cam = video_drvdata(file);
+
+	sc9830_fill_fmt(cam, f->fmt.pix.pixelformat, &f->fmt.pix);
+	if (f->fmt.pix.pixelformat == cam->pixfmt)
+		return 0;
+	if (vb2_is_busy(&cam->queue))
+		return -EBUSY;
+	cam->pixfmt = f->fmt.pix.pixelformat;
+	cam->sizeimage = f->fmt.pix.sizeimage;
 	return 0;
 }
 
@@ -896,26 +1058,20 @@ static int sc9830_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 {
 	struct sc9830_cam_dev *cam = video_drvdata(file);
 
-	f->fmt.pix.width        = cam->width;
-	f->fmt.pix.height       = cam->height;
-	f->fmt.pix.pixelformat  = cam->pixfmt;
-	f->fmt.pix.field        = V4L2_FIELD_NONE;
-	f->fmt.pix.bytesperline = cam->bytesperline;
-	f->fmt.pix.sizeimage    = cam->sizeimage;
-	f->fmt.pix.colorspace   = cam->id == SENSOR_FRONT_SR030 ?
-				  V4L2_COLORSPACE_SRGB : V4L2_COLORSPACE_RAW;
+	sc9830_fill_fmt(cam, cam->pixfmt, &f->fmt.pix);
 	return 0;
 }
 
 static int sc9830_enum_framesizes(struct file *file, void *fh, struct v4l2_frmsizeenum *fsize)
 {
-	struct sc9830_cam_dev *cam = video_drvdata(file);
+	struct v4l2_pix_format pix;
 
-	if (fsize->index > 0 || fsize->pixel_format != cam->pixfmt)
+	sc9830_fill_fmt(video_drvdata(file), fsize->pixel_format, &pix);
+	if (fsize->index > 0 || fsize->pixel_format != pix.pixelformat)
 		return -EINVAL;
 	fsize->type = V4L2_FRMSIZE_TYPE_DISCRETE;
-	fsize->discrete.width  = cam->width;
-	fsize->discrete.height = cam->height;
+	fsize->discrete.width  = pix.width;
+	fsize->discrete.height = pix.height;
 	return 0;
 }
 
@@ -945,19 +1101,20 @@ static const struct v4l2_ioctl_ops sc9830_ioctl_ops = {
 	.vidioc_querycap         = sc9830_querycap,
 	.vidioc_enum_fmt_vid_cap = sc9830_enum_fmt,
 	.vidioc_g_fmt_vid_cap    = sc9830_g_fmt,
-	.vidioc_s_fmt_vid_cap    = sc9830_g_fmt,
-	.vidioc_try_fmt_vid_cap  = sc9830_g_fmt,
+	.vidioc_s_fmt_vid_cap    = sc9830_s_fmt,
+	.vidioc_try_fmt_vid_cap  = sc9830_try_fmt,
 	.vidioc_enum_framesizes  = sc9830_enum_framesizes,
 	.vidioc_enum_input       = sc9830_enum_input,
 	.vidioc_g_input          = sc9830_g_input,
 	.vidioc_s_input          = sc9830_s_input,
 	.vidioc_reqbufs          = vb2_ioctl_reqbufs,
-	.vidioc_create_bufs      = vb2_ioctl_create_bufs,
 	.vidioc_querybuf         = vb2_ioctl_querybuf,
 	.vidioc_qbuf             = vb2_ioctl_qbuf,
 	.vidioc_dqbuf            = vb2_ioctl_dqbuf,
 	.vidioc_streamon         = vb2_ioctl_streamon,
 	.vidioc_streamoff        = vb2_ioctl_streamoff,
+	.vidioc_subscribe_event  = v4l2_ctrl_subscribe_event,
+	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
 };
 
 static const struct v4l2_file_operations sc9830_fops = {
@@ -987,6 +1144,8 @@ static int sc9830_register_cam_dev(struct sc9830_cam_hw *hw, struct sc9830_cam_d
 	cam->queue.timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
 	cam->queue.dev = hw->dev;
 	cam->queue.lock = &cam->lock;
+	cam->queue.min_queued_buffers = 1;
+	cam->queue.gfp_flags = __GFP_RETRY_MAYFAIL | __GFP_NOWARN;
 	ret = vb2_queue_init(&cam->queue);
 	if (ret)
 		return ret;
@@ -1000,13 +1159,8 @@ static int sc9830_register_cam_dev(struct sc9830_cam_hw *hw, struct sc9830_cam_d
 	cam->vdev.lock = &cam->lock;
 	cam->vdev.device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING | V4L2_CAP_READWRITE;
 	if (cam->id == SENSOR_REAR_HI544) {
-		v4l2_ctrl_handler_init(&cam->ctrl_handler, 2);
-		v4l2_ctrl_new_std(&cam->ctrl_handler, &sc9830_hi544_ctrl_ops,
-				  V4L2_CID_EXPOSURE, 4, 4000, 1, 1833);
-		v4l2_ctrl_new_std(&cam->ctrl_handler, &sc9830_hi544_ctrl_ops,
-				  V4L2_CID_GAIN, 16, 256, 1, 16);
-		if (cam->ctrl_handler.error) {
-			ret = cam->ctrl_handler.error;
+		ret = sc9830_hi544_init_ctrls(cam);
+		if (ret) {
 			v4l2_ctrl_handler_free(&cam->ctrl_handler);
 			return ret;
 		}
@@ -1020,7 +1174,7 @@ static int sc9830_register_cam_dev(struct sc9830_cam_hw *hw, struct sc9830_cam_d
 
 	dev_info(hw->dev, "%s registered as /dev/%s (%ux%u)\n",
 		 cam->card_name, video_device_node_name(&cam->vdev),
-		 cam->width, cam->height);
+		 SR030_WIDTH, SR030_HEIGHT);
 	return 0;
 }
 
@@ -1044,6 +1198,11 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 
 	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
 	if (ret)
+		return ret;
+
+	/* A pool of its own, if the device tree has one */
+	ret = devm_of_reserved_mem_device_init(&pdev->dev);
+	if (ret && ret != -ENODEV)
 		return ret;
 
 	hw->dcam_base = devm_platform_ioremap_resource(pdev, 0);
@@ -1110,11 +1269,8 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 
 	if (hw->rear.present) {
 		hw->rear.id           = SENSOR_REAR_HI544;
-		hw->rear.width        = HI544_WIDTH;
-		hw->rear.height       = HI544_HEIGHT;
-		hw->rear.pixfmt       = V4L2_PIX_FMT_SGBRG10;
-		hw->rear.bytesperline = HI544_BYTESPERLINE;
-		hw->rear.sizeimage    = HI544_SIZEIMAGE;
+		hw->rear.pixfmt       = V4L2_PIX_FMT_YUYV;
+		hw->rear.sizeimage    = SR030_SIZEIMAGE;
 		hw->rear.card_name    = "SC9830 Rear HI544 RAW10";
 		hw->rear.dev_name     = "sc9830-hi544";
 		ret = sc9830_register_cam_dev(hw, &hw->rear);
@@ -1124,10 +1280,7 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 
 	if (hw->front.present) {
 		hw->front.id           = SENSOR_FRONT_SR030;
-		hw->front.width        = SR030_WIDTH;
-		hw->front.height       = SR030_HEIGHT;
 		hw->front.pixfmt       = V4L2_PIX_FMT_YUYV;
-		hw->front.bytesperline = SR030_BYTESPERLINE;
 		hw->front.sizeimage    = SR030_SIZEIMAGE;
 		hw->front.card_name    = "SC9830 Front SR030PC50 VGA";
 		hw->front.dev_name     = "sc9830-sr030pc50";

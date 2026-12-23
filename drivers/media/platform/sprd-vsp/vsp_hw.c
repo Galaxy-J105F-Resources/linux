@@ -8,6 +8,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/ktime.h>
 
 #include "vsp.h"
 
@@ -60,6 +61,8 @@
 
 #define VSP_POLL_US		2
 #define VSP_POLL_TIMEOUT_US	20000
+#define VSP_QUIET_US		1000
+#define VSP_QUIET_TIMEOUT_US	50000
 
 static void vsp_write(struct vsp_dev *vsp, u32 off, u32 val)
 {
@@ -80,13 +83,42 @@ static int vsp_wait(struct vsp_dev *vsp, u32 off, u32 mask, u32 want)
 }
 
 /*
+ * A slice that runs out of data does not stop the hardware: it goes on with the
+ * picture for some milliseconds, reading and writing memory, and mostly does not
+ * say when that is over. The bus looks idle now and then meanwhile (pauses of up
+ * to 48 us were seen), so wait until nothing has moved for much longer than that.
+ */
+static int vsp_wait_quiet(struct vsp_dev *vsp)
+{
+	ktime_t start = ktime_get(), moved = start, now;
+	u32 last = vsp_read(vsp, VSP_LAST_MB), mb;
+
+	while (vsp->running) {
+		usleep_range(VSP_POLL_US, 2 * VSP_POLL_US);
+		now = ktime_get();	/* first: a delay after it does no harm */
+		mb = vsp_read(vsp, VSP_LAST_MB);
+		if (mb != last || vsp_read(vsp, VSP_BUS_STATUS) & VSP_BUS_BUSY) {
+			last = mb;
+			moved = now;
+		} else if (ktime_us_delta(now, moved) >= VSP_QUIET_US) {
+			vsp->running = false;
+		}
+		if (vsp->running && ktime_us_delta(now, start) >= VSP_QUIET_TIMEOUT_US)
+			return -ETIMEDOUT;
+	}
+	return 0;
+}
+
+/*
  * Wait until the hardware leaves the memory alone. To reset it or to stop its
  * clock before that, as after a damaged slice, can stop the whole chip.
  */
 int vsp_hw_settle(struct vsp_dev *vsp)
 {
-	int ret;
+	int ret = vsp_wait_quiet(vsp);
 
+	if (ret)
+		goto out;
 	/* First: the end of a slice may still be on its way to memory. */
 	ret = vsp_wait(vsp, VSP_BUS_STATUS, VSP_BUS_BUSY, 0);
 	vsp_write(vsp, VSP_RUN, 0);
@@ -94,6 +126,7 @@ int vsp_hw_settle(struct vsp_dev *vsp)
 		ret = vsp_wait(vsp, VSP_BSM_STATUS, VSP_BSM_BUSY, 0);
 	if (!ret)
 		ret = vsp_wait(vsp, VSP_GLB_STATUS, VSP_GLB_BUSY, 0);
+out:
 	if (ret)
 		dev_warn_ratelimited(vsp->dev, "does not settle: bus %#x, stream %#x, global %#x\n",
 				     vsp_read(vsp, VSP_BUS_STATUS), vsp_read(vsp, VSP_BSM_STATUS),
@@ -160,14 +193,14 @@ int vsp_hw_prepare(struct vsp_dev *vsp, struct vsp_run *run)
 	bool cabac = pps->flags & V4L2_H264_PPS_FLAG_ENTROPY_CODING_MODE;
 	int ret, i, n;
 
+	ret = vsp_hw_settle(vsp);
+	if (ret)
+		return ret;
 	/*
 	 * Not within a picture: a slice that starts in the middle of a row needs
 	 * what the hardware remembers of the block to the left, to smooth the edge.
 	 */
 	if (!run->more) {
-		ret = vsp_hw_settle(vsp);
-		if (ret)
-			return ret;
 		reset_control_reset(vsp->reset);
 		udelay(10);
 	}
@@ -210,6 +243,7 @@ int vsp_hw_prepare(struct vsp_dev *vsp, struct vsp_run *run)
 void vsp_hw_start(struct vsp_dev *vsp)
 {
 	WRITE_ONCE(vsp->irq_raw, 0);
+	vsp->running = true;
 	vsp_write(vsp, VSP_INT_CLR, VSP_INT_ALL);
 	vsp_write(vsp, VSP_ARM_INT_CLR, VSP_ARM_INT);
 	vsp_write(vsp, VSP_ARM_INT_MASK, VSP_ARM_INT);
@@ -240,6 +274,8 @@ int vsp_hw_finish(struct vsp_dev *vsp)
 	u32 last_mb = (last & 0xff) * vsp->width_mbs + (last >> 8 & 0xff);
 	int ret;
 
+	if (raw & VSP_INT_DONE)
+		vsp->running = false;
 	ret = vsp_hw_settle(vsp);
 	dev_dbg(vsp->dev, "slice from %u to %u of %u: status %#x, bus %d\n",
 		vsp->first_mb, last_mb, vsp->total_mbs, raw, ret);

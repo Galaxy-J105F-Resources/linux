@@ -47,6 +47,7 @@ struct vsp_dev {
 	u32 width_mbs;
 	u32 total_mbs;
 	bool cabac_slice;
+	bool running;	/* a slice was started and is not known to be over */
 	struct vsp_reg regs[VSP_MAX_REGS];
 	u32 cabac[VSP_CABAC_WORDS];
 };

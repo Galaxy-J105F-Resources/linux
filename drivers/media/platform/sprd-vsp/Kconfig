@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_SPRD_VSP
+	tristate "Spreadtrum SC9830 video decoder (VSP)"
+	depends on V4L_MEM2MEM_DRIVERS && VIDEO_DEV
+	depends on SC9830_MM_POWER || COMPILE_TEST
+	depends on COMMON_CLK && OF && PM
+	select MEDIA_CONTROLLER
+	select RESET_CONTROLLER
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_DMA_CONTIG
+	help
+	  Stateless H.264 decoder of the Spreadtrum SC9830, for progressive
+	  8-bit 4:2:0 video up to 1280x720. The hardware can do more; that is
+	  not supported.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sprd-vsp.

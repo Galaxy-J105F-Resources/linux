@@ -116,6 +116,34 @@
 		clock-output-names = "clk_gpu_bus";
 	};
 
+	clk_vsp_76m8: clock-vsp-76m8 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <76800000>;
+		clock-output-names = "clk_vsp_76m8";
+	};
+
+	clk_vsp_128m: clock-vsp-128m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <128000000>;
+		clock-output-names = "clk_vsp_128m";
+	};
+
+	clk_vsp_256m: clock-vsp-256m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <256000000>;
+		clock-output-names = "clk_vsp_256m";
+	};
+
+	clk_vsp_312m: clock-vsp-312m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <312000000>;
+		clock-output-names = "clk_vsp_312m";
+	};
+
 	gpu_opp_table: opp-table-gpu {
 		compatible = "operating-points-v2";
 
@@ -355,6 +383,50 @@
 			clock-names = "bus", "core";
 			power-domains = <&gpu_power>;
 			operating-points-v2 = <&gpu_opp_table>;
+		};
+
+		mm_ahb: syscon@60d00000 {
+			compatible = "sprd,sc9830-mm-ahb", "syscon", "simple-mfd";
+			reg = <0x60d00000 0x100>;
+
+			mm_power: power-controller {
+				compatible = "sprd,sc9830-mm-power";
+				sprd,pmu-apb = <&pmu_apb>;
+				sprd,aon-apb = <&aon_apb>;
+				#power-domain-cells = <0>;
+				#reset-cells = <1>;
+			};
+
+			mm_gate: clock-controller {
+				compatible = "sprd,sc9830-mm-gate";
+				#clock-cells = <1>;
+				clocks = <&ext_26m>;
+				clock-names = "ext-26m";
+				power-domains = <&mm_power>;
+			};
+		};
+
+		mm_clk: clock-controller@60e00000 {
+			compatible = "sprd,sc9830-mm-clk";
+			reg = <0x60e00000 0x100>;
+			#clock-cells = <1>;
+			clocks = <&clk_vsp_76m8>, <&clk_vsp_128m>,
+				 <&clk_vsp_256m>, <&clk_vsp_312m>;
+			power-domains = <&mm_power>;
+		};
+
+		vsp: video-codec@60900000 {
+			compatible = "sprd,sc9830-vsp";
+			reg = <0x60900000 0xc000>;
+			interrupts = <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mm_clk CLK_MM_VSP>, <&mm_gate CLK_MM_VSP_EB>,
+				 <&mm_gate CLK_MM_VSP_AXI>;
+			clock-names = "core", "ahb", "axi";
+			assigned-clocks = <&mm_clk CLK_MM_VSP>;
+			assigned-clock-parents = <&clk_vsp_256m>;
+			resets = <&mm_power 0>;
+			power-domains = <&mm_power>;
+			status = "disabled";
 		};
 
 		thermal: thermal@402f0000 {

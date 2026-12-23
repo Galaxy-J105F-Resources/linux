@@ -16,11 +16,14 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/mfd/sc2723-adi.h>
+#include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 #include <linux/spinlock.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -63,21 +66,11 @@ module_param(hi544_dphy75, uint, 0644);
 #define ANA_LDO_VDDCAMA_VOL_PHYS	0x40038830
 #define ANA_LDO_VDDCAMMOT_VOL_PHYS	0x40038834
 
-#define PMU_APB_PHYS			0x402b0000
-#define REG_PMU_PD_MM_TOP_CFG		0x1c
-#define BIT_PD_MM_TOP_FORCE_SHUTDOWN	BIT(25)
-#define REG_PMU_PWR_STATUS0_DBG		0xbc
-
-#define AON_APB_PHYS			0x402e0000
-#define REG_AON_APB_EB0			0x00
-#define BIT_AON_MM_EB			BIT(25)
 #define REG_AON_APB_PWR_CTRL		0x24
 
-#define MM_AHB_PHYS			0x60d00000
 #define REG_MM_AHB_EB			0x00
 #define BIT_MM_DCAM_EB			BIT(0)
 #define BIT_MM_CSI_EB			BIT(4)
-#define BIT_MM_CKG_EB			BIT(6)
 #define REG_MM_AHB_RST			0x04
 #define BIT_MM_DCAM_RST			BIT(0)
 #define BIT_MM_CSI_RST			BIT(5)
@@ -200,9 +193,8 @@ struct sc9830_cam_hw {
 	struct device *dev;
 	void __iomem *dcam_base;
 	void __iomem *csi2_base;
-	void __iomem *pmu_base;
-	void __iomem *aon_base;
-	void __iomem *mm_ahb;
+	struct regmap *aon;
+	struct regmap *mm_ahb;
 	void __iomem *mm_clk;
 	int irq;
 
@@ -280,25 +272,13 @@ static int hi544_read16(struct sc9830_cam_hw *hw, u16 reg, u16 *val)
 
 /* ---- MM power & CSI-2 D-PHY ---- */
 
-static int sc9830_mm_power_on(struct sc9830_cam_hw *hw)
+static int sc9830_cam_power_on(struct sc9830_cam_hw *hw)
 {
-	int tries = 1000;
-	u32 val;
+	int ret = pm_runtime_resume_and_get(hw->dev);
 
-	val = readl_relaxed(hw->pmu_base + REG_PMU_PD_MM_TOP_CFG);
-	writel_relaxed(val & ~BIT_PD_MM_TOP_FORCE_SHUTDOWN,
-		       hw->pmu_base + REG_PMU_PD_MM_TOP_CFG);
-	while ((readl_relaxed(hw->pmu_base + REG_PMU_PWR_STATUS0_DBG) & 0xf0000000) && --tries)
-		udelay(10);
-	if (!tries)
-		return -ETIMEDOUT;
-
-	writel_relaxed(readl_relaxed(hw->aon_base + REG_AON_APB_EB0) | BIT_AON_MM_EB,
-		       hw->aon_base + REG_AON_APB_EB0);
-	udelay(10);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_EB) |
-		       BIT_MM_CKG_EB | BIT_MM_DCAM_EB | BIT_MM_CSI_EB,
-		       hw->mm_ahb + REG_MM_AHB_EB);
+	if (ret)
+		return ret;
+	regmap_set_bits(hw->mm_ahb, REG_MM_AHB_EB, BIT_MM_DCAM_EB | BIT_MM_CSI_EB);
 	udelay(10);
 	return 0;
 }
@@ -321,38 +301,28 @@ static void sc9830_dphy_write(struct sc9830_cam_hw *hw, u8 code, u8 data)
 
 static void sc9830_csi2_start(struct sc9830_cam_hw *hw, enum sc9830_sensor_id id)
 {
-	u32 val;
-
 	if (id == SENSOR_FRONT_SR030) {
 		/* Power up CSI-2 D-PHY B (sub/front camera): bits 11, 10 */
-		val = readl_relaxed(hw->aon_base + REG_AON_APB_PWR_CTRL);
-		writel_relaxed(val & ~BIT(11), hw->aon_base + REG_AON_APB_PWR_CTRL);
+		regmap_clear_bits(hw->aon, REG_AON_APB_PWR_CTRL, BIT(11));
 		udelay(500);
-		writel_relaxed(val & ~(BIT(11) | BIT(10)), hw->aon_base + REG_AON_APB_PWR_CTRL);
+		regmap_clear_bits(hw->aon, REG_AON_APB_PWR_CTRL, BIT(10));
 	} else {
 		/* Power up CSI-2 D-PHY A (main/rear camera): bits 13, 12 */
-		val = readl_relaxed(hw->aon_base + REG_AON_APB_PWR_CTRL);
-		writel_relaxed(val & ~BIT(13), hw->aon_base + REG_AON_APB_PWR_CTRL);
+		regmap_clear_bits(hw->aon, REG_AON_APB_PWR_CTRL, BIT(13));
 		udelay(500);
-		writel_relaxed(val & ~(BIT(13) | BIT(12)), hw->aon_base + REG_AON_APB_PWR_CTRL);
+		regmap_clear_bits(hw->aon, REG_AON_APB_PWR_CTRL, BIT(12));
 	}
 
 	/* Enable CSI clocks & pulse CSI reset */
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) |
-		       BIT_MM_CKG_CPHY_CFG_EB | BIT_MM_CKG_MIPI_CSI_EB,
-		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_RST) | BIT_MM_CSI_RST,
-		       hw->mm_ahb + REG_MM_AHB_RST);
+	regmap_set_bits(hw->mm_ahb, REG_MM_AHB_CKG_EB,
+			BIT_MM_CKG_CPHY_CFG_EB | BIT_MM_CKG_MIPI_CSI_EB);
+	regmap_set_bits(hw->mm_ahb, REG_MM_AHB_RST, BIT_MM_CSI_RST);
 	udelay(5);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_RST) & ~BIT_MM_CSI_RST,
-		       hw->mm_ahb + REG_MM_AHB_RST);
+	regmap_clear_bits(hw->mm_ahb, REG_MM_AHB_RST, BIT_MM_CSI_RST);
 
 	/* Select D-PHY A (bit 0 = 0) or D-PHY B (bit 0 = 1) */
-	val = readl_relaxed(hw->mm_ahb + REG_MM_AHB_CSI_PHY_SEL);
-	if (id == SENSOR_FRONT_SR030)
-		writel_relaxed(val | 0x01, hw->mm_ahb + REG_MM_AHB_CSI_PHY_SEL);
-	else
-		writel_relaxed(val & ~0x01, hw->mm_ahb + REG_MM_AHB_CSI_PHY_SEL);
+	regmap_assign_bits(hw->mm_ahb, REG_MM_AHB_CSI_PHY_SEL, BIT(0),
+			   id == SENSOR_FRONT_SR030);
 
 	/* Reset and configure Synopsys D-PHY */
 	writel_relaxed(0, hw->csi2_base + CSI2_PHY_SHUTDOWNZ);
@@ -395,15 +365,10 @@ static void sc9830_csi2_start(struct sc9830_cam_hw *hw, enum sc9830_sensor_id id
 
 static void sc9830_csi2_stop(struct sc9830_cam_hw *hw, enum sc9830_sensor_id id)
 {
-	u32 val;
-
 	writel_relaxed(0, hw->csi2_base + CSI2_RESETN);
 	writel_relaxed(0, hw->csi2_base + CSI2_PHY_SHUTDOWNZ);
-	val = readl_relaxed(hw->aon_base + REG_AON_APB_PWR_CTRL);
-	if (id == SENSOR_FRONT_SR030)
-		writel_relaxed(val | BIT(11) | BIT(10), hw->aon_base + REG_AON_APB_PWR_CTRL);
-	else
-		writel_relaxed(val | BIT(13) | BIT(12), hw->aon_base + REG_AON_APB_PWR_CTRL);
+	regmap_set_bits(hw->aon, REG_AON_APB_PWR_CTRL,
+			id == SENSOR_FRONT_SR030 ? BIT(11) | BIT(10) : BIT(13) | BIT(12));
 }
 
 /* ---- Sensor power & register init ---- */
@@ -425,8 +390,7 @@ static void sc9830_sr030_power_on(struct sc9830_cam_hw *hw)
 	msleep(3);
 
 	writel_relaxed(0x00000101, hw->mm_clk + REG_MM_CLK_SENSOR);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) | BIT_MM_CKG_SENSOR_EB,
-		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
+	regmap_set_bits(hw->mm_ahb, REG_MM_AHB_CKG_EB, BIT_MM_CKG_SENSOR_EB);
 	msleep(3);
 
 	gpiod_set_value_cansleep(hw->sub_pwdn, 1);
@@ -439,8 +403,7 @@ static void sc9830_sr030_power_off(struct sc9830_cam_hw *hw)
 {
 	gpiod_set_value_cansleep(hw->sub_rst, 0);
 	msleep(1);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) & ~BIT_MM_CKG_SENSOR_EB,
-		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
+	regmap_clear_bits(hw->mm_ahb, REG_MM_AHB_CKG_EB, BIT_MM_CKG_SENSOR_EB);
 	gpiod_set_value_cansleep(hw->sub_pwdn, 0);
 	msleep(2);
 	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS,
@@ -492,8 +455,7 @@ static void sc9830_hi544_power_on(struct sc9830_cam_hw *hw)
 	msleep(5);
 
 	writel_relaxed(0x00000101, hw->mm_clk + REG_MM_CLK_SENSOR);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) | BIT_MM_CKG_SENSOR_EB,
-		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
+	regmap_set_bits(hw->mm_ahb, REG_MM_AHB_CKG_EB, BIT_MM_CKG_SENSOR_EB);
 	msleep(5);
 
 	gpiod_set_value_cansleep(hw->main_pwdn, 1);
@@ -508,8 +470,7 @@ static void sc9830_hi544_power_off(struct sc9830_cam_hw *hw)
 	msleep(10);
 	gpiod_set_value_cansleep(hw->main_rst, 0);
 	msleep(2);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) & ~BIT_MM_CKG_SENSOR_EB,
-		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
+	regmap_clear_bits(hw->mm_ahb, REG_MM_AHB_CKG_EB, BIT_MM_CKG_SENSOR_EB);
 	gpiod_set_value_cansleep(hw->main_pwdn, 0);
 	msleep(2);
 	sc2723_adi_update(ANA_LDO_PD_CTRL_PHYS,
@@ -596,11 +557,9 @@ static irqreturn_t sc9830_dcam_isr(int irq, void *priv)
 
 static void sc9830_dcam_reset(struct sc9830_cam_hw *hw)
 {
-	u32 rst = readl_relaxed(hw->mm_ahb + REG_MM_AHB_RST);
-
-	writel_relaxed(rst | BIT_MM_DCAM_RST, hw->mm_ahb + REG_MM_AHB_RST);
+	regmap_set_bits(hw->mm_ahb, REG_MM_AHB_RST, BIT_MM_DCAM_RST);
 	udelay(5);
-	writel_relaxed(rst & ~BIT_MM_DCAM_RST, hw->mm_ahb + REG_MM_AHB_RST);
+	regmap_clear_bits(hw->mm_ahb, REG_MM_AHB_RST, BIT_MM_DCAM_RST);
 }
 
 static void sc9830_dcam_start(struct sc9830_cam_dev *cam)
@@ -614,13 +573,10 @@ static void sc9830_dcam_start(struct sc9830_cam_dev *cam)
 	 */
 	writel_relaxed(MM_AHB_128M, hw->mm_clk + REG_MM_CLK_MM_AHB);
 	writel_relaxed(DCAM_312M, hw->mm_clk + REG_MM_CLK_DCAM);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_CKG_EB) | BIT_MM_CKG_DCAM_EB,
-		       hw->mm_ahb + REG_MM_AHB_CKG_EB);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_RST) | BIT_MM_DCAM_RST,
-		       hw->mm_ahb + REG_MM_AHB_RST);
+	regmap_set_bits(hw->mm_ahb, REG_MM_AHB_CKG_EB, BIT_MM_CKG_DCAM_EB);
+	regmap_set_bits(hw->mm_ahb, REG_MM_AHB_RST, BIT_MM_DCAM_RST);
 	udelay(5);
-	writel_relaxed(readl_relaxed(hw->mm_ahb + REG_MM_AHB_RST) & ~BIT_MM_DCAM_RST,
-		       hw->mm_ahb + REG_MM_AHB_RST);
+	regmap_clear_bits(hw->mm_ahb, REG_MM_AHB_RST, BIT_MM_DCAM_RST);
 
 	writel_relaxed(0xffffffff, hw->dcam_base + DCAM_INT_CLR);
 	writel_relaxed(0, hw->dcam_base + DCAM_INT_MASK);
@@ -830,7 +786,7 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 		return -EBUSY;
 	}
 
-	ret = sc9830_mm_power_on(hw);
+	ret = sc9830_cam_power_on(hw);
 	if (ret)
 		goto err_return;
 	/* Whatever the last user left in the DCAM must not run when frames arrive. */
@@ -862,6 +818,7 @@ static int sc9830_start_streaming(struct vb2_queue *vq, unsigned int count)
 			sc9830_sr030_power_off(hw);
 		else
 			sc9830_hi544_power_off(hw);
+		pm_runtime_put(hw->dev);
 		goto err_return;
 	}
 
@@ -900,6 +857,7 @@ static void sc9830_stop_streaming(struct vb2_queue *vq)
 		sc9830_sr030_power_off(hw);
 	else
 		sc9830_hi544_power_off(hw);
+	pm_runtime_put(hw->dev);
 
 	mutex_unlock(&hw->stream_lock);
 
@@ -1216,13 +1174,18 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 	if (hw->irq < 0)
 		return hw->irq;
 
-	hw->pmu_base = devm_ioremap(&pdev->dev, PMU_APB_PHYS, 0x200);
-	hw->aon_base = devm_ioremap(&pdev->dev, AON_APB_PHYS, 0x100);
-	hw->mm_ahb   = devm_ioremap(&pdev->dev, MM_AHB_PHYS, 0x100);
-	hw->mm_clk   = devm_ioremap(&pdev->dev, MM_CLK_PHYS, 0x100);
-	if (!hw->pmu_base || !hw->aon_base ||
-	    !hw->mm_ahb || !hw->mm_clk)
+	hw->aon = syscon_regmap_lookup_by_phandle(pdev->dev.of_node, "sprd,aon-apb");
+	if (IS_ERR(hw->aon))
+		return PTR_ERR(hw->aon);
+	hw->mm_ahb = syscon_regmap_lookup_by_phandle(pdev->dev.of_node, "sprd,mm-ahb");
+	if (IS_ERR(hw->mm_ahb))
+		return PTR_ERR(hw->mm_ahb);
+	hw->mm_clk = devm_ioremap(&pdev->dev, MM_CLK_PHYS, 0x100);
+	if (!hw->mm_clk)
 		return -ENOMEM;
+	ret = devm_pm_runtime_enable(&pdev->dev);
+	if (ret)
+		return ret;
 
 	hw->main_rst  = devm_gpiod_get(&pdev->dev, "main-reset", GPIOD_OUT_LOW);
 	hw->main_pwdn = devm_gpiod_get(&pdev->dev, "main-pwdn", GPIOD_OUT_LOW);
@@ -1236,7 +1199,7 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 	if (!hw->i2c0)
 		return -EPROBE_DEFER;
 
-	ret = sc9830_mm_power_on(hw);
+	ret = sc9830_cam_power_on(hw);
 	if (ret)
 		goto err_i2c;
 
@@ -1256,16 +1219,16 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 	if (!hw->front.present && !hw->rear.present) {
 		dev_err(&pdev->dev, "No camera sensors detected on i2c0\n");
 		ret = -ENODEV;
-		goto err_i2c;
+		goto err_power;
 	}
 
 	ret = devm_request_irq(&pdev->dev, hw->irq, sc9830_dcam_isr, 0, "sc9830-dcam", hw);
 	if (ret)
-		goto err_i2c;
+		goto err_power;
 
 	ret = v4l2_device_register(&pdev->dev, &hw->v4l2_dev);
 	if (ret)
-		goto err_i2c;
+		goto err_power;
 
 	if (hw->rear.present) {
 		hw->rear.id           = SENSOR_REAR_HI544;
@@ -1289,6 +1252,7 @@ static int sc9830_cam_probe(struct platform_device *pdev)
 			goto err_unreg_rear;
 	}
 
+	pm_runtime_put(&pdev->dev);
 	return 0;
 
 err_unreg_rear:
@@ -1298,6 +1262,8 @@ err_unreg_rear:
 	}
 err_v4l2:
 	v4l2_device_unregister(&hw->v4l2_dev);
+err_power:
+	pm_runtime_put(&pdev->dev);
 err_i2c:
 	i2c_put_adapter(hw->i2c0);
 	return ret;

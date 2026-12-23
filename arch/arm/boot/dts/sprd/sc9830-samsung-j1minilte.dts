@@ -119,6 +119,9 @@
 		sub-reset-gpios = <&ap_gpio 45 GPIO_ACTIVE_HIGH>;
 		sub-pwdn-gpios = <&ap_gpio 47 GPIO_ACTIVE_HIGH>;
 		memory-region = <&cam_pool>;
+		power-domains = <&mm_power>;
+		sprd,aon-apb = <&aon_apb>;
+		sprd,mm-ahb = <&mm_ahb>;
 	};
 
 	sprd-marlin {

@@ -56,11 +56,14 @@
 			size = <0x02000000>;
 		};
 
-		/* room for five camera buffers of 3 MB; usable for other things meanwhile */
+		/*
+		 * For the camera (five buffers of 3 MB) and the video decoder (14
+		 * pictures of 1280x720); usable for other things meanwhile
+		 */
 		cam_pool: camera-pool {
 			compatible = "shared-dma-pool";
 			reusable;
-			size = <0x01000000>;
+			size = <0x01800000>;
 		};
 
 		ramoops@86b00000 {
@@ -191,5 +194,11 @@
 };
 
 &vbc {
+	status = "okay";
+};
+
+&vsp {
+	/* shared with the camera */
+	memory-region = <&cam_pool>;
 	status = "okay";
 };

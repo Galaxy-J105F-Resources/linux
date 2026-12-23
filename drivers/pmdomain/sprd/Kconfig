@@ -7,3 +7,13 @@ config SC9830_GPU_POWER
 	help
 	  Powers the Mali-400 of the SC9830 up and down and selects its core
 	  clock, so that the lima driver can use it.
+
+config SC9830_MM_POWER
+	bool "Spreadtrum SC9830 multimedia power domain"
+	depends on (ARCH_SPRD || COMPILE_TEST) && PM && OF
+	select MFD_SYSCON
+	select PM_GENERIC_DOMAINS
+	select RESET_CONTROLLER
+	help
+	  Powers the part of the SC9830 that has the camera interface and the
+	  video codec. Both drivers need it.

@@ -51,7 +51,7 @@
 #define  SDHCI_SPRD_BIT_DLL_BAK		BIT(0)
 #define  SDHCI_SPRD_BIT_DLL_VAL		BIT(1)
 
-#define  SDHCI_SPRD_INT_SIGNAL_MASK	0x1B7F410B
+#define  SDHCI_SPRD_INT_SIGNAL_MASK	0x1B7F413B
 
 /* SDHCI_HOST_CONTROL2 */
 #define  SDHCI_SPRD_CTRL_HS200		0x0005
@@ -423,7 +423,7 @@ static void sdhci_sprd_request_done(struct sdhci_host *host,
 				    struct mmc_request *mrq)
 {
 	/* Validate if the request was from software queue firstly. */
-	if (mmc_hsq_finalize_request(host->mmc, mrq))
+	if (host->mmc->cqe_private && mmc_hsq_finalize_request(host->mmc, mrq))
 		return;
 
 	mmc_request_done(host->mmc, mrq);
@@ -510,7 +510,8 @@ static int sdhci_sprd_voltage_switch(struct mmc_host *mmc, struct mmc_ios *ios)
 	struct sdhci_sprd_host *sprd_host = TO_SPRD_HOST(host);
 	int ret;
 
-	if (!IS_ERR(mmc->supply.vqmmc)) {
+	if (!IS_ERR(mmc->supply.vqmmc) &&
+	    ios->signal_voltage == MMC_SIGNAL_VOLTAGE_330) {
 		ret = mmc_regulator_set_vqmmc(mmc, ios);
 		if (ret < 0) {
 			pr_err("%s: Switching signalling voltage failed\n",
@@ -957,6 +958,25 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 	if (ret)
 		goto clk_disable2;
 
+	/*
+	 * The bootloader leaves clk_sdio0 (0x2150003c) on ext_26m (sel=0),
+	 * which makes a nominal 24 MHz clock run at 1.625 MHz (~754 KB/s).
+	 * Select clk_384m (sel=3, div=0) to match clk_sdio0 in DT.
+	 */
+	if (mmc_card_is_removable(host->mmc) && sprd_host->base_rate == 384000000) {
+		void __iomem *clk_reg = ioremap(0x2150003c, 4);
+
+		if (clk_reg) {
+			u32 old = readl_relaxed(clk_reg);
+			u32 val = (old & ~0x703) | 0x3;
+
+			if (val != old)
+				writel_relaxed(val, clk_reg);
+			dev_info(&pdev->dev, "clk_sdio0 mux: 0x%x -> 0x%x\n", old, val);
+			iounmap(clk_reg);
+		}
+	}
+
 	sdhci_sprd_init_config(host);
 	host->version = sdhci_readw(host, SDHCI_HOST_VERSION);
 	sprd_host->version = ((host->version & SDHCI_VENDOR_VER_MASK) >>
@@ -977,21 +997,32 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 	if (ret)
 		goto pm_runtime_disable;
 
+	if (mmc_card_is_removable(host->mmc)) {
+		if (sc9830_dma_mode == 0)
+			host->quirks |= SDHCI_QUIRK_BROKEN_DMA | SDHCI_QUIRK_BROKEN_ADMA;
+		else if (sc9830_dma_mode == 1)
+			host->quirks |= SDHCI_QUIRK_BROKEN_ADMA;
+		else if (sc9830_dma_mode == 2)
+			host->quirks |= SDHCI_QUIRK_BROKEN_DMA;
+	}
+
 	ret = sdhci_setup_host(host);
 	if (ret)
 		goto pm_runtime_disable;
 
 	sprd_host->flags = host->flags;
 
-	hsq = devm_kzalloc_obj(&pdev->dev, *hsq);
-	if (!hsq) {
-		ret = -ENOMEM;
-		goto err_cleanup_host;
-	}
+	if (!mmc_card_is_removable(host->mmc)) {
+		hsq = devm_kzalloc_obj(&pdev->dev, *hsq);
+		if (!hsq) {
+			ret = -ENOMEM;
+			goto err_cleanup_host;
+		}
 
-	ret = mmc_hsq_init(hsq, host->mmc);
-	if (ret)
-		goto err_cleanup_host;
+		ret = mmc_hsq_init(hsq, host->mmc);
+		if (ret)
+			goto err_cleanup_host;
+	}
 
 	if (sc9830_max_clk > 0 && host->mmc->f_max > sc9830_max_clk)
 		host->mmc->f_max = sc9830_max_clk;
@@ -1000,7 +1031,10 @@ static int sdhci_sprd_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_cleanup_host;
 
-	pm_runtime_put_autosuspend(&pdev->dev);
+	if (mmc_card_is_removable(host->mmc))
+		pm_runtime_forbid(&pdev->dev);
+	else
+		pm_runtime_put_autosuspend(&pdev->dev);
 
 	return 0;
 

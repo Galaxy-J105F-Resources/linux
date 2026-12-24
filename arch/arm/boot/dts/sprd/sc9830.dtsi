@@ -59,6 +59,13 @@
 		clock-output-names = "clk_emmc";
 	};
 
+	clk_sdio0: clock-sdio0 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <384000000>;
+		clock-output-names = "clk_sdio0";
+	};
+
 	clk_sdio1: clock-sdio1 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -260,6 +267,21 @@
 			non-removable;
 			no-sd;
 			no-sdio;
+		};
+
+		sd_card: mmc@20300000 {
+			compatible = "sprd,sc9830-sdhci";
+			reg = <0x20300000 0x1000>;
+			interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk_sdio0>, <&apahb_gate CLK_APAHB_SDIO0_EB>;
+			clock-names = "sdio", "enable";
+			max-frequency = <48000000>;
+			sprd,line-delays = <0x03 0x05 0x05>;
+			bus-width = <4>;
+			no-1-8-v;
+			no-sdio;
+			no-mmc;
+			status = "disabled";
 		};
 
 		sdio_wifi: mmc@20400000 {

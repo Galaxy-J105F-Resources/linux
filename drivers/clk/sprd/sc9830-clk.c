@@ -18,14 +18,18 @@
 
 static SPRD_GATE_CLK_FW_NAME(dma_eb, "dma-eb", "ext-26m", 0x0,
 			     BIT(5), 0, 0);
+static SPRD_GATE_CLK_FW_NAME(sdio0_eb, "sdio0-eb", "ext-26m", 0x0,
+			     BIT(8), 0, 0);
 
 static struct sprd_clk_common *sc9830_apahb_gate[] = {
 	&dma_eb.common,
+	&sdio0_eb.common,
 };
 
 static struct clk_hw_onecell_data sc9830_apahb_gate_hws = {
 	.hws	= {
 		[CLK_APAHB_DMA_EB]	= &dma_eb.common.hw,
+		[CLK_APAHB_SDIO0_EB]	= &sdio0_eb.common.hw,
 	},
 	.num	= CLK_APAHB_GATE_NUM,
 };

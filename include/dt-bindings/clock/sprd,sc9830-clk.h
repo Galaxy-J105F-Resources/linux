@@ -4,7 +4,8 @@
 #define _DT_BINDINGS_CLK_SC9830_H_
 
 #define CLK_APAHB_DMA_EB	0
-#define CLK_APAHB_GATE_NUM	(CLK_APAHB_DMA_EB + 1)
+#define CLK_APAHB_SDIO0_EB	1
+#define CLK_APAHB_GATE_NUM	(CLK_APAHB_SDIO0_EB + 1)
 
 /* multimedia AHB block */
 #define CLK_MM_VSP_EB		0

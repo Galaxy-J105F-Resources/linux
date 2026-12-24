@@ -20,6 +20,7 @@
 		i2c2 = &i2c2;
 		mmc0 = &emmc;
 		mmc1 = &sdio_wifi;
+		mmc2 = &sd_card;
 	};
 
 	chosen {
@@ -95,6 +96,22 @@
 		compatible = "sprd,sc2723-tsp-power";
 	};
 
+	sd-regulators {
+		compatible = "sprd,sc2723-sd-regulators";
+
+		vddsdcore: vddsdcore {
+			regulator-name = "vddsdcore";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <3300000>;
+		};
+
+		vddsdio: vddsdio {
+			regulator-name = "vddsdio";
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+		};
+	};
+
 	rtc-sc2723 {
 		compatible = "sprd,sc2723-rtc-sc9830";
 	};
@@ -135,6 +152,13 @@
 		io-ready-gpios = <&ap_gpio 30 GPIO_ACTIVE_HIGH>;
 		reset-gpios = <&ap_gpio 130 GPIO_ACTIVE_HIGH>;
 	};
+};
+
+&sd_card {
+	vmmc-supply = <&vddsdcore>;
+	vqmmc-supply = <&vddsdio>;
+	cd-gpios = <&ap_gpio 144 GPIO_ACTIVE_LOW>;
+	status = "okay";
 };
 
 &sdio_wifi {

@@ -227,6 +227,20 @@ static int __init scx35_timer_src_init(struct device_node *np)
 		       scx35_cs_base + TIMER_CTL);
 
 	sched_clock_register(scx35_sched_clock_read, 32, timer_of_rate(&scx35_src_to));
-	return clocksource_register_hz(&scx35_cs, timer_of_rate(&scx35_src_to));
+	ret = clocksource_register_hz(&scx35_cs, timer_of_rate(&scx35_src_to));
+	if (ret)
+		return ret;
+
+	/*
+	 * A core can read the counter slightly behind the value another core
+	 * has just stored as cycle_last. The timekeeping code ignores such a
+	 * step back only if the delta exceeds max_cycles, which for a 32-bit
+	 * counter comes out as the whole mask, so it never does: the time jumps
+	 * ahead by one wrap (165 s) and that core spins in hrtimer_interrupt()
+	 * until the real time catches up. Half the range makes the check work;
+	 * max_idle_ns already keeps regular deltas below that.
+	 */
+	scx35_cs.max_cycles = scx35_cs.mask >> 1;
+	return 0;
 }
 TIMER_OF_DECLARE(scx35_timer_src, "sprd,scx35-timer-src", scx35_timer_src_init);
